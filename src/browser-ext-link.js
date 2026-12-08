@@ -21,7 +21,15 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const defaultSocketPath = () => path.join(os.homedir(), '.obto-bridge', 'ext.sock');
+const defaultSocketPath = () => {
+  if (process.platform === 'win32') {
+    let user = 'user';
+    try { user = os.userInfo().username || 'user'; } catch (_) {}
+    return '\\\\.\\pipe\\obto-bridge-ext-' + String(user).replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+  return path.join(os.homedir(), '.obto-bridge', 'ext.sock');
+};
+const isPipePath = (p) => String(p || '').startsWith('\\\\.\\pipe\\');
 const LINE_MAX = 4 * 1024 * 1024;
 const MAX_CLIENTS = 16;
 const MAX_RUN_PINS = 50;
@@ -136,12 +144,14 @@ const createExtLink = (opts) => {
 
   const start = () => new Promise((resolve) => {
     if (server) return resolve(true);
-    try { fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 }); } catch (_) {}
-    try { fs.unlinkSync(socketPath); } catch (_) {}
+    if (!isPipePath(socketPath)) {
+      try { fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 }); } catch (_) {}
+      try { fs.unlinkSync(socketPath); } catch (_) {}
+    }
     const s = net.createServer(attach);
     s.on('error', (e) => { log('warn', 'extension socket error', { error: e && e.message }); resolve(false); });
     s.listen(socketPath, () => {
-      try { fs.chmodSync(socketPath, 0o600); } catch (_) {}
+      if (!isPipePath(socketPath)) { try { fs.chmodSync(socketPath, 0o600); } catch (_) {} }
       server = s;
       resolve(true);
     });
@@ -154,7 +164,7 @@ const createExtLink = (opts) => {
     runClient.clear();
     active = null;
     if (server) { try { server.close(); } catch (_) {} server = null; }
-    try { fs.unlinkSync(socketPath); } catch (_) {}
+    if (!isPipePath(socketPath)) { try { fs.unlinkSync(socketPath); } catch (_) {} }
   };
 
   // Resolves with the extension's answer, or {ok:false,error} on timeout or disconnect.
