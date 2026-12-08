@@ -28,11 +28,14 @@ const until = async (fn, ms) => {
   return false;
 };
 
-const connectFake = (socketPath, handler) => new Promise((resolve) => {
+const connectFake = (socketPath, handler) => new Promise((resolve, reject) => {
+  let settled = false;
   const s = net.createConnection(socketPath, () => {
+    settled = true;
     s.write(JSON.stringify({ type: 'hello', version: '1.0.2', browser: 'Chrome/158' }) + '\n');
     resolve(s);
   });
+  s.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
   let buf = '';
   s.setEncoding('utf8');
   s.on('data', (c) => {
@@ -204,13 +207,16 @@ test('security & scale: channel enforces expiry ceiling, rate limit, queue cap, 
   assert.ok(ch._seen.size <= 500, 'seen map bounded: ' + ch._seen.size);
 });
 
-test('security & scale: cross-profile response spoofing blocked and high-volume commands stay bounded', async () => {
+test('security & scale: cross-profile response spoofing blocked and high-volume commands stay bounded', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  await link.start();
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   let capturedId = null;
   const p1 = await connectFake(link.socketPath, (m) => { capturedId = m.id; return null; });
+  t.after(() => p1.destroy());
   await until(() => link.clientCount() === 1);
   const p2 = await connectFake(link.socketPath, () => ({ ok: true, result: { from: 'p2' } }));
+  t.after(() => p2.destroy());
   await until(() => link.clientCount() === 2);
 
   // Command goes to active profile p1; p2 tries to spoof the response for capturedId.
@@ -231,9 +237,6 @@ test('security & scale: cross-profile response spoofing blocked and high-volume 
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.result.from, 'p2');
   }
-  p1.destroy();
-  p2.destroy();
-  link.close();
 });
 
 test('scale: driver stoppedRuns stays bounded across many stopped runs', async () => {

@@ -17,11 +17,14 @@ const ROOT = path.join(__dirname, '..');
 const tmpSock = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'obx-')), 'e.sock');
 
 // A fake extension on the daemon's socket: answers each cmd with handler(cmd).
-const fakeExtension = (socketPath, handler) => new Promise((resolve) => {
+const fakeExtension = (socketPath, handler) => new Promise((resolve, reject) => {
+  let settled = false;
   const s = net.createConnection(socketPath, () => {
+    settled = true;
     s.write(JSON.stringify({ type: 'hello', version: '0.1.0', browser: 'Chrome/142' }) + '\n');
     resolve(s);
   });
+  s.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
   let buf = '';
   s.setEncoding('utf8');
   s.on('data', (c) => {
@@ -61,15 +64,17 @@ test('extension manifest: pinned id, no cookie / history / debugger permissions'
   assert.match(fs.readFileSync(path.join(ROOT, 'cli', 'browser-extension.js'), 'utf8'), /STORE_ID \+ '\/'/);
 });
 
-test('ext link: not connected until hello; request round trip; stop event', async () => {
+test('ext link: not connected until hello; request round trip; stop event', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  assert.ok(await link.start());
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   assert.strictEqual(fs.statSync(link.socketPath).mode & 0o777, 0o600);
   assert.strictEqual(link.connected(), false);
   assert.deepStrictEqual(await link.request({ action: 'read' }, 1000), { ok: false, error: 'extension_not_connected' });
   let stops = 0;
   link.onStop(() => { stops += 1; });
   const ext = await fakeExtension(link.socketPath, (m) => ({ ok: true, result: { echoed: m.action, grants: m.grants } }));
+  t.after(() => ext.destroy());
   assert.ok(await until(() => link.connected()));
   const r = await link.request({ action: 'read', args: {}, grants: { 'a.com': 'read' } }, 2000);
   assert.deepStrictEqual(r, { ok: true, result: { echoed: 'read', grants: { 'a.com': 'read' } } });
@@ -77,31 +82,34 @@ test('ext link: not connected until hello; request round trip; stop event', asyn
   assert.ok(await until(() => stops === 1));
   ext.destroy();
   assert.ok(await until(() => !link.connected()));
-  link.close();
 });
 
-test('ext link: a pending request fails when the extension disconnects', async () => {
+test('ext link: a pending request fails when the extension disconnects', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  await link.start();
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   const ext = await fakeExtension(link.socketPath, () => null);
+  t.after(() => ext.destroy());
   await until(() => link.connected());
   ext.removeAllListeners('data'); // never answers
   const p = link.request({ action: 'read' }, 5000);
   setTimeout(() => ext.destroy(), 50);
   assert.deepStrictEqual(await p, { ok: false, error: 'extension_disconnected' });
-  link.close();
 });
 
-test('ext link: multiple Chrome profiles stay connected without kicking each other off', async () => {
+test('ext link: multiple Chrome profiles stay connected without kicking each other off', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  await link.start();
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   let ext1Closed = false;
   let ext2Closed = false;
   const ext1 = await fakeExtension(link.socketPath, (m) => ({ ok: true, result: { profile: 'p1', action: m.action } }));
+  t.after(() => ext1.destroy());
   ext1.on('close', () => { ext1Closed = true; });
   assert.ok(await until(() => link.clientCount() === 1));
 
   const ext2 = await fakeExtension(link.socketPath, (m) => ({ ok: true, result: { profile: 'p2', action: m.action } }));
+  t.after(() => ext2.destroy());
   ext2.on('close', () => { ext2Closed = true; });
   assert.ok(await until(() => link.clientCount() === 2));
   await new Promise((r) => setTimeout(r, 80));
@@ -135,18 +143,19 @@ test('ext link: multiple Chrome profiles stay connected without kicking each oth
 
   ext1.destroy();
   assert.ok(await until(() => !link.connected()));
-  link.close();
 });
 
-test('driver routes page actions to the extension, keeps grants, Stop and audit local', async () => {
+test('driver routes page actions to the extension, keeps grants, Stop and audit local', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  await link.start();
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   const seen = [];
   const ext = await fakeExtension(link.socketPath, (m) => {
     seen.push(m);
     if (m.action === 'open') return { ok: true, result: { tab: 't1', url: 'https://a.com/x', title: 'A' } };
     return { ok: false, error: 'site_not_granted', site: 'b.com', message: 'no' };
   });
+  t.after(() => ext.destroy());
   await until(() => link.connected());
   const auditPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oba-')), 'audit.jsonl');
   let launched = 0;
@@ -183,14 +192,14 @@ test('driver routes page actions to the extension, keeps grants, Stop and audit 
   assert.strictEqual(r5.ok, false);
   assert.strictEqual(launched, 1);
   assert.strictEqual(seen.length, 2);
-  ext.destroy();
-  link.close();
 });
 
-test('native host relays Chrome frames to the daemon socket and back', async () => {
+test('native host relays Chrome frames to the daemon socket and back', async (t) => {
   const link = createExtLink({ socketPath: tmpSock() });
-  await link.start();
+  t.after(() => link.close());
+  assert.ok(await link.start(), 'ext link socket failed to listen');
   const host = spawn(process.execPath, [path.join(ROOT, 'bin', 'obto-bridge-native-host.js')], { env: Object.assign({}, process.env, { OBTO_BRIDGE_EXT_SOCK: link.socketPath }) });
+  t.after(() => { try { host.stdin.end(); } catch (_) {} try { host.kill('SIGKILL'); } catch (_) {} });
   const frames = [];
   let buf = Buffer.alloc(0);
   host.stdout.on('data', (c) => {
@@ -209,8 +218,6 @@ test('native host relays Chrome frames to the daemon socket and back', async () 
   const cmd = frames.find((f) => f.type === 'cmd');
   frame({ type: 'res', id: cmd.id, ok: true, result: { tabs: [] } });
   assert.deepStrictEqual(await p, { ok: true, result: { tabs: [] } });
-  host.kill();
-  link.close();
 });
 
 test('pack script builds a store zip without key, and refuses remote code', () => {

@@ -16,7 +16,7 @@
   },
   "scripts": {
     "start": "node bin/obto-bridge.js start",
-    "test": "node --test 'test/*.test.js'",
+    "test": "node --test --test-timeout=15000 'test/*.test.js'",
     "pack:extension": "node scripts/pack-extension.js",
     "icons:extension": "node scripts/make-icons.js"
   },
