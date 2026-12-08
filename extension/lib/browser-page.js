@@ -136,6 +136,164 @@ function actOnTarget(marker, kind, text) {
   return { ok: true };
 }
 
-const ObtoPage = { collectPage, elementInfo, markTarget, actOnTarget };
+// Visual indicator while the OBTO agent controls a tab: a light purple
+// illumination around the viewport and an OBTO purple cursor that moves smoothly
+// to whatever the agent is reading, clicking, typing or scrolling. Built with
+// DOM/SVG APIs (no innerHTML) so Trusted Types CSP (Outlook, Google, etc.) works.
+async function showAgentVisual(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const HOST_ATTR = 'data-obto-overlay';
+  const HOST_ID = '__obto_agent_visual__';
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vw = Math.max(window.innerWidth || 0, 320);
+  const vh = Math.max(window.innerHeight || 0, 240);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  let host = document.getElementById(HOST_ID);
+  let state = window.__obtoVisualState || null;
+  if (!host || !state || state.host !== host) {
+    if (host) { try { host.remove(); } catch (_) {} }
+    host = document.createElement('div');
+    host.id = HOST_ID;
+    host.setAttribute(HOST_ATTR, '1');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;';
+    const root = host.attachShadow({ mode: 'closed' });
+
+    const style = document.createElement('style');
+    style.textContent =
+      '@keyframes obtoGlow{0%,100%{box-shadow:inset 0 0 24px 6px rgba(168,85,247,.32),inset 0 0 72px 10px rgba(192,132,252,.16),inset 0 0 0 3px rgba(168,85,247,.82)}50%{box-shadow:inset 0 0 36px 10px rgba(168,85,247,.46),inset 0 0 96px 14px rgba(192,132,252,.24),inset 0 0 0 3.5px rgba(192,132,252,.95)}}' +
+      '@keyframes obtoPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}' +
+      '@keyframes obtoRipple{0%{opacity:.9;transform:translate(-50%,-50%) scale(.25)}100%{opacity:0;transform:translate(-50%,-50%) scale(2.4)}}' +
+      '.frame{position:fixed;inset:0;pointer-events:none;border-radius:4px;animation:obtoGlow 2.4s ease-in-out infinite;}' +
+      '.pill{position:fixed;top:10px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:rgba(46,16,101,.88);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(192,132,252,.65);box-shadow:0 6px 20px rgba(109,40,217,.35);color:#f5f3ff;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.01em;pointer-events:none;white-space:nowrap;}' +
+      '.dot{width:8px;height:8px;border-radius:50%;background:#c084fc;box-shadow:0 0 10px #c084fc;animation:obtoPulse 1.4s ease-in-out infinite;flex:0 0 auto;}' +
+      '.cursor{position:fixed;top:0;left:0;pointer-events:none;will-change:transform;transition:transform 360ms cubic-bezier(.22,1,.36,1);filter:drop-shadow(0 3px 8px rgba(109,40,217,.55));}' +
+      '.tag{position:absolute;left:16px;top:18px;padding:2px 7px;border-radius:999px;background:#7c3aed;border:1.5px solid #f5f3ff;color:#ffffff;font:700 10px/1.25 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.03em;box-shadow:0 2px 8px rgba(109,40,217,.45);white-space:nowrap;}' +
+      '.ripple{position:fixed;top:0;left:0;width:28px;height:28px;border-radius:50%;border:2.5px solid #a855f7;background:rgba(192,132,252,.22);pointer-events:none;opacity:0;}' +
+      '.ripple.pop{animation:obtoRipple 420ms ease-out forwards;}';
+    root.appendChild(style);
+
+    const frame = document.createElement('div');
+    frame.className = 'frame';
+    root.appendChild(frame);
+
+    const pill = document.createElement('div');
+    pill.className = 'pill';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const labelEl = document.createElement('span');
+    labelEl.textContent = 'OBTO agent';
+    pill.appendChild(dot);
+    pill.appendChild(labelEl);
+    root.appendChild(pill);
+
+    const ripple = document.createElement('div');
+    ripple.className = 'ripple';
+    root.appendChild(ripple);
+
+    const cursor = document.createElement('div');
+    cursor.className = 'cursor';
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '26');
+    svg.setAttribute('height', '26');
+    svg.setAttribute('viewBox', '0 0 28 28');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M4 3 L4 23 L9.8 17.6 L14.1 25.2 L17.3 23.5 L13.1 16 L21.2 16 Z');
+    path.setAttribute('fill', '#9333ea');
+    path.setAttribute('stroke', '#ffffff');
+    path.setAttribute('stroke-width', '2');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+    cursor.appendChild(svg);
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = 'OBTO';
+    cursor.appendChild(tag);
+    root.appendChild(cursor);
+
+    const startX = Math.round(vw * 0.5);
+    const startY = Math.round(Math.min(72, vh * 0.14));
+    cursor.style.transform = 'translate3d(' + startX + 'px,' + startY + 'px,0)';
+    (document.documentElement || document.body).appendChild(host);
+    state = { host, labelEl, cursor, ripple, x: startX, y: startY };
+    window.__obtoVisualState = state;
+  }
+
+  state.labelEl.textContent = o.label ? 'OBTO agent · ' + String(o.label) : 'OBTO agent';
+
+  const moveTo = async (x, y, pauseMs) => {
+    const nx = Math.round(clamp(x, 16, vw - 44));
+    const ny = Math.round(clamp(y, 16, vh - 44));
+    state.x = nx;
+    state.y = ny;
+    state.cursor.style.transform = 'translate3d(' + nx + 'px,' + ny + 'px,0)';
+    if (pauseMs) await wait(pauseMs);
+  };
+
+  const popRipple = (x, y) => {
+    const r = state.ripple;
+    r.classList.remove('pop');
+    r.style.left = Math.round(clamp(x, 16, vw - 16)) + 'px';
+    r.style.top = Math.round(clamp(y, 16, vh - 16)) + 'px';
+    void r.offsetWidth;
+    r.classList.add('pop');
+  };
+
+  const centerOf = (el) => {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return null;
+    return { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+  };
+
+  const action = String(o.action || 'idle');
+  if (o.marker) {
+    const el = document.querySelector('[data-obto-target="' + o.marker + '"]');
+    if (el) {
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) {}
+      await wait(40);
+      const pt = centerOf(el);
+      if (pt) {
+        await moveTo(pt.x, pt.y, 340);
+        popRipple(pt.x, pt.y);
+        if (action === 'click') await wait(160);
+        return { ok: true };
+      }
+    }
+  }
+
+  if (action === 'open') {
+    await moveTo(vw * 0.44, vh * 0.28, 360);
+    popRipple(state.x, state.y);
+  } else if (action === 'read' || action === 'find') {
+    const nodes = Array.from(document.querySelectorAll('h1,h2,main,[role="main"],article,[role="listitem"],[role="option"],p,a[href]')).filter((el) => {
+      if (el.closest('[' + HOST_ATTR + ']')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 14 && r.top >= 40 && r.top < vh - 60 && r.left >= 0 && r.left < vw - 40;
+    });
+    const p1 = nodes.length ? centerOf(nodes[0]) : { x: vw * 0.34, y: vh * 0.28 };
+    const p2 = nodes.length > 3 ? centerOf(nodes[Math.min(nodes.length - 1, Math.floor(nodes.length * 0.45))]) : { x: vw * 0.58, y: vh * 0.52 };
+    if (p1) await moveTo(p1.x, p1.y, 340);
+    if (p2) {
+      await moveTo(p2.x, p2.y, 340);
+      popRipple(p2.x, p2.y);
+    }
+  } else if (action === 'scroll') {
+    const dy = o.direction === 'up' ? -110 : 110;
+    await moveTo(vw * 0.52, state.y + dy, 240);
+  }
+  return { ok: true };
+}
+
+function hideAgentVisual() {
+  const host = document.getElementById('__obto_agent_visual__');
+  if (host) { try { host.remove(); } catch (_) {} }
+  window.__obtoVisualState = null;
+  return { ok: true };
+}
+
+const ObtoPage = { collectPage, elementInfo, markTarget, actOnTarget, showAgentVisual, hideAgentVisual };
 if (typeof module !== 'undefined' && module.exports) module.exports = ObtoPage;
 else self.ObtoPage = ObtoPage;

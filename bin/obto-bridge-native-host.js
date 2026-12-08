@@ -20,6 +20,7 @@ const FRAME_MAX = 4 * 1024 * 1024; // Chrome's limit from the extension is 64 Mi
 let sock = null;
 let queue = []; // lines from Chrome waiting for the daemon
 let lastHello = null;
+let retryDelayMs = 1000;
 
 const toChrome = (obj) => {
   const body = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -35,6 +36,7 @@ const connect = () => {
   s.setEncoding('utf8');
   s.on('connect', () => {
     sock = s;
+    retryDelayMs = 1000;
     if (lastHello) s.write(lastHello + '\n');
     queue.forEach((l) => s.write(l + '\n'));
     queue = [];
@@ -50,9 +52,14 @@ const connect = () => {
       try { toChrome(JSON.parse(line)); } catch (_) {}
     }
   });
+  let retried = false;
   const retry = () => {
+    if (retried) return;
+    retried = true;
     if (sock === s) { sock = null; toChrome({ type: 'daemon', connected: false }); }
-    setTimeout(connect, 3000);
+    const wait = retryDelayMs;
+    retryDelayMs = Math.min(5000, Math.round(retryDelayMs * 1.5));
+    setTimeout(connect, wait);
   };
   s.on('error', () => {});
   s.on('close', retry);
@@ -73,7 +80,7 @@ process.stdin.on('data', (chunk) => {
     const line = JSON.stringify(msg);
     if (msg && msg.type === 'hello') lastHello = line; // replayed when the daemon restarts
     if (sock) sock.write(line + '\n');
-    else if (queue.length < 50 && msg && msg.type !== 'hello') queue.push(line);
+    else if (queue.length < 50 && msg && msg.type !== 'hello' && msg.type !== 'active') queue.push(line);
   }
 });
 process.stdin.on('end', () => process.exit(0));

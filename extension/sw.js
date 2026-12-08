@@ -81,6 +81,12 @@ const connect = async () => {
   badge();
 };
 
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (!port || !daemonUp || windowId === chrome.windows.WINDOW_ID_NONE) return;
+  chrome.windows.get(windowId).then((w) => {
+    if (w && w.focused && w.type === 'normal') send({ type: 'active' });
+  }).catch(() => {});
+});
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(async () => {
   if (!(await consentGiven())) {
@@ -183,6 +189,54 @@ const inPage = async (tabId, func, args) => {
   return r && r[0] ? r[0].result : undefined;
 };
 
+const showVisual = (tabId, opts) => inPage(tabId, P.showAgentVisual, [opts || {}]).catch(() => {});
+const hideVisual = (tabId) => inPage(tabId, P.hideAgentVisual, []).catch(() => {});
+const shrinkScreenshot = async (dataUrl) => {
+  const strip = (u) => String(u || '').replace(/^data:image\/jpeg;base64,/, '');
+  const raw = strip(dataUrl);
+  if (raw.length <= SHOT_MAX_CHARS) return raw;
+  if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return raw;
+  try {
+    const resp = await fetch(dataUrl);
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    const maxW = 1280;
+    const scale = bmp.width > maxW ? maxW / bmp.width : 1;
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx2d = canvas.getContext('2d');
+    ctx2d.drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    for (const q of [0.55, 0.38, 0.25]) {
+      const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: q });
+      const buf = new Uint8Array(await out.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      const b64 = btoa(bin);
+      if (b64.length <= SHOT_MAX_CHARS) return b64;
+    }
+  } catch (_) {}
+  return raw;
+};
+const hideGroupVisuals = async () => {
+  const st = await getState();
+  if (!(await groupAlive(st.groupId))) return;
+  const tabs = await chrome.tabs.query({ groupId: st.groupId });
+  await Promise.all(tabs.map((t) => hideVisual(t.id)));
+};
+
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'complete') {
+    inGroup(tabId).then((yes) => { if (yes) showVisual(tabId, { action: 'idle', label: 'Controlling tab' }); }).catch(() => {});
+  }
+  if (info.groupId !== undefined) {
+    getState().then((st) => {
+      if (st.groupId !== null && info.groupId !== st.groupId) hideVisual(tabId);
+    }).catch(() => {});
+  }
+});
+
 // ---- actions ----
 const doAction = async (action, args, grants, timeoutMs) => {
   const need = NEED[action];
@@ -217,10 +271,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
     let t = args.tab ? await resolveTab(args.tab) : null;
     if (args.tab && !t) return fail('tab_not_found');
     if (t) {
-      await chrome.tabs.update(t.tabId, { url: String(args.url) });
+      await chrome.tabs.update(t.tabId, { url: String(args.url), active: true });
     } else {
       const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
-      const created = await chrome.tabs.create({ url: String(args.url), active: false, windowId: win ? win.id : undefined });
+      const created = await chrome.tabs.create({ url: String(args.url), active: true, windowId: win ? win.id : undefined });
       await addToGroup(created.id);
       t = { key: await idFor(created.id), tabId: created.id };
     }
@@ -228,6 +282,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     await waitLoaded(t.tabId, timeoutMs);
     const landed = await checkLanding(t.tabId, grants);
     if (landed) return landed;
+    await showVisual(t.tabId, { action: 'open', label: 'Opened tab' });
     return { ok: true, result: await summary(t.key, t.tabId) };
   }
 
@@ -238,7 +293,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
   if (!G.hasGrant(grants, site, need)) return fail('site_not_granted', (site || 'This page') + ' needs a `' + need + '` grant on this machine.', { site });
 
   if (action === 'read' || action === 'find') {
-    const data = await inPage(t.tabId, P.collectPage, [{ refs: REFS_MAX, text: TEXT_MAX }]);
+    const [data] = await Promise.all([
+      inPage(t.tabId, P.collectPage, [{ refs: REFS_MAX, text: TEXT_MAX }]),
+      showVisual(t.tabId, { action, label: action === 'find' ? 'Searching page' : 'Reading page' }),
+    ]);
     const base = await summary(t.key, t.tabId);
     if (!data) return fail('page_unreadable');
     if (action === 'find') {
@@ -250,7 +308,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
   }
 
   if (action === 'scroll') {
-    await inPage(t.tabId, (dy) => { window.scrollBy(0, dy * 800); }, [args.direction === 'up' ? -1 : 1]);
+    await Promise.all([
+      inPage(t.tabId, (dy) => { window.scrollBy(0, dy * 800); }, [args.direction === 'up' ? -1 : 1]),
+      showVisual(t.tabId, { action: 'scroll', label: 'Scrolling', direction: args.direction }),
+    ]);
     return { ok: true, result: await summary(t.key, t.tabId) };
   }
 
@@ -264,6 +325,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     if ((await chrome.tabs.get(t.tabId)).url === before) return fail('no_history', 'There is no earlier page in this tab.');
     const landed = await checkLanding(t.tabId, grants);
     if (landed) return landed;
+    await showVisual(t.tabId, { action: 'open', label: 'Went back' });
     return { ok: true, result: await summary(t.key, t.tabId) };
   }
 
@@ -271,7 +333,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     await chrome.tabs.update(t.tabId, { active: true });
     await new Promise((r) => setTimeout(r, 300));
     const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
-    const b64 = String(url || '').replace(/^data:image\/jpeg;base64,/, '');
+    const b64 = await shrinkScreenshot(url);
     if (b64.length > SHOT_MAX_CHARS) return fail('screenshot_too_large', 'Use read instead.');
     return { ok: true, result: Object.assign(await summary(t.key, t.tabId), { jpegBase64: b64 }) };
   }
@@ -289,6 +351,11 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const refused = G.fieldRefusal(found.info);
       if (refused) return fail(refused, 'Passwords, payment, one-time codes, bank and ID numbers are typed by you, never by the agent.');
     }
+    await showVisual(t.tabId, { action, label: action === 'click' ? 'Clicking' : 'Typing', marker });
+    // Re-verify the tab stayed on a granted site before acting (prevents TOCTOU navigation races).
+    const nowTab = await chrome.tabs.get(t.tabId);
+    const nowSite = G.siteOf(nowTab.url || '');
+    if (!G.hasGrant(grants, nowSite, need)) return fail('site_not_granted', (nowSite || 'This page') + ' needs a `' + need + '` grant on this machine.', { site: nowSite });
     const nav = action === 'click' ? waitNav(t.tabId, Math.min(timeoutMs, 8000)) : null;
     const r = await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
     if (!r || !r.ok) return fail((r && r.error) || 'action_failed');
@@ -326,6 +393,8 @@ async function onMessage(m) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg && msg.type === 'status') {
+      if (!port) await connect();
+      if (port && daemonUp) send({ type: 'active' });
       const st = await getState();
       const count = (await groupAlive(st.groupId)) ? (await chrome.tabs.query({ groupId: st.groupId })).length : 0;
       const c = await chrome.storage.local.get(['consent', 'enabled']);
@@ -338,10 +407,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       await addToGroup(tab.id);
       const key = await idFor(tab.id);
       await setState({ current: key });
+      await showVisual(tab.id, { action: 'open', label: 'Controlling tab' });
+      if (port && daemonUp) send({ type: 'active', claim: true });
       return { ok: true, tab: key };
     }
     if (msg && msg.type === 'stop') {
       send({ type: 'stop' });
+      await hideGroupVisuals();
       const st = await getState();
       if (await groupAlive(st.groupId)) {
         const ids = (await chrome.tabs.query({ groupId: st.groupId })).map((t) => t.id);
@@ -363,7 +435,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     if (msg && msg.type === 'enable') {
       await chrome.storage.local.set({ enabled: !!msg.on });
-      if (msg.on) connect(); else { send({ type: 'stop' }); disconnect(); }
+      if (msg.on) connect(); else { await hideGroupVisuals(); send({ type: 'stop' }); disconnect(); }
       return { ok: true };
     }
     return { ok: false };

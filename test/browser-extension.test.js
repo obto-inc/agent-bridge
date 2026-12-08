@@ -92,6 +92,52 @@ test('ext link: a pending request fails when the extension disconnects', async (
   link.close();
 });
 
+test('ext link: multiple Chrome profiles stay connected without kicking each other off', async () => {
+  const link = createExtLink({ socketPath: tmpSock() });
+  await link.start();
+  let ext1Closed = false;
+  let ext2Closed = false;
+  const ext1 = await fakeExtension(link.socketPath, (m) => ({ ok: true, result: { profile: 'p1', action: m.action } }));
+  ext1.on('close', () => { ext1Closed = true; });
+  assert.ok(await until(() => link.clientCount() === 1));
+
+  const ext2 = await fakeExtension(link.socketPath, (m) => ({ ok: true, result: { profile: 'p2', action: m.action } }));
+  ext2.on('close', () => { ext2Closed = true; });
+  assert.ok(await until(() => link.clientCount() === 2));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(ext1Closed, false, 'first profile is not kicked off');
+  assert.strictEqual(ext2Closed, false, 'second profile stays connected');
+
+  // Run r1 starts on active profile (p1).
+  const r1 = await link.request({ action: 'open', runId: 'r1' }, 2000);
+  assert.strictEqual(r1.result.profile, 'p1');
+
+  // Focusing p2 switches active for new runs, but keeps r1 pinned to p1.
+  ext2.write(JSON.stringify({ type: 'active' }) + '\n');
+  await new Promise((r) => setTimeout(r, 40));
+  const r1Next = await link.request({ action: 'read', runId: 'r1' }, 2000);
+  assert.strictEqual(r1Next.result.profile, 'p1');
+  const r2 = await link.request({ action: 'open', runId: 'r2' }, 2000);
+  assert.strictEqual(r2.result.profile, 'p2');
+
+  // Sharing a tab in p2 (claim: true) moves even r1 to p2.
+  ext2.write(JSON.stringify({ type: 'active', claim: true }) + '\n');
+  await new Promise((r) => setTimeout(r, 40));
+  const r1Claimed = await link.request({ action: 'read', runId: 'r1' }, 2000);
+  assert.strictEqual(r1Claimed.result.profile, 'p2');
+
+  // Closing p2 falls back cleanly to p1.
+  ext2.destroy();
+  assert.ok(await until(() => link.clientCount() === 1));
+  assert.strictEqual(link.connected(), true);
+  const r3 = await link.request({ action: 'tabs', runId: 'r2' }, 2000);
+  assert.strictEqual(r3.result.profile, 'p1');
+
+  ext1.destroy();
+  assert.ok(await until(() => !link.connected()));
+  link.close();
+});
+
 test('driver routes page actions to the extension, keeps grants, Stop and audit local', async () => {
   const link = createExtLink({ socketPath: tmpSock() });
   await link.start();

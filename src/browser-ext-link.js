@@ -6,12 +6,15 @@
 //     <-> bin/obto-bridge-native-host.js <-> this Unix socket <-> daemon
 //
 // The socket lives in ~/.obto-bridge (mode 0600, only this user can connect);
-// there is no TCP port. One extension at a time: a new connection replaces the
-// old one. Messages are newline-delimited JSON:
+// there is no TCP port. Multiple Chrome profiles can stay connected without
+// kicking each other off: one profile is active for new runs, each run stays
+// pinned to the profile where it started, and "active" messages switch focus.
+// Messages are newline-delimited JSON:
 //   daemon -> ext  {type:"cmd", id, action, args, grants, runId, timeoutMs}
 //   ext -> daemon  {type:"res", id, ok, result?, error?, message?, site?}
 //                  {type:"hello", version, browser}   on connect
-//                  {type:"stop"}                       Stop pressed in the extension
+//                  {type:"active", claim?}            window focused or tab shared
+//                  {type:"stop"}                      Stop pressed in the extension
 
 const fs = require('fs');
 const net = require('net');
@@ -20,29 +23,70 @@ const path = require('path');
 
 const defaultSocketPath = () => path.join(os.homedir(), '.obto-bridge', 'ext.sock');
 const LINE_MAX = 4 * 1024 * 1024;
+const MAX_CLIENTS = 16;
+const MAX_RUN_PINS = 50;
 
 const createExtLink = (opts) => {
   const o = opts || {};
   const socketPath = o.socketPath || defaultSocketPath();
   const log = o.log || (() => {});
   let server = null;
-  let client = null;
-  let hello = null;
+  const clients = new Map(); // sock -> { hello: object|null }
+  let active = null; // preferred sock for new runs
+  const runClient = new Map(); // runId -> sock (keeps a run in the profile where its tabs live)
   let nextId = 1;
-  const pending = new Map(); // id -> { resolve, timer }
+  const pending = new Map(); // id -> { sock, resolve, timer }
   const stopHandlers = [];
 
-  const failAll = (error) => {
-    for (const [id, p] of pending) { clearTimeout(p.timer); p.resolve({ ok: false, error }); pending.delete(id); }
+  const readyCount = () => {
+    let n = 0;
+    for (const c of clients.values()) if (c.hello) n += 1;
+    return n;
   };
 
-  const onLine = (line) => {
+  const pickActive = () => {
+    if (active && clients.has(active) && clients.get(active).hello) return active;
+    active = null;
+    for (const [s, c] of clients) if (c.hello) active = s;
+    return active;
+  };
+
+  const pickFor = (runId) => {
+    if (runId && runClient.has(runId)) {
+      const s = runClient.get(runId);
+      if (clients.has(s) && clients.get(s).hello) return s;
+      runClient.delete(runId);
+    }
+    return pickActive();
+  };
+
+  const failFor = (sock, error) => {
+    for (const [id, p] of pending) {
+      if (sock && p.sock !== sock) continue;
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, error });
+      pending.delete(id);
+    }
+  };
+
+  const onLine = (sock, line) => {
     let m;
     try { m = JSON.parse(line); } catch (_) { return; }
     if (!m || typeof m !== 'object') return;
+    const entry = clients.get(sock);
+    if (!entry) return;
     if (m.type === 'hello') {
-      hello = { version: String(m.version || '').slice(0, 40), browser: String(m.browser || '').slice(0, 80), at: new Date().toISOString() };
-      log('info', 'browser extension connected', hello);
+      const first = !entry.hello;
+      entry.hello = { version: String(m.version || '').slice(0, 40), browser: String(m.browser || '').slice(0, 80), at: new Date().toISOString() };
+      if (!active || !clients.has(active) || m.active) active = sock;
+      if (first) log('info', 'browser extension connected', Object.assign({}, entry.hello, { clients: readyCount() }));
+      return;
+    }
+    if (m.type === 'active') {
+      if (entry.hello) {
+        active = sock;
+        if (m.claim) runClient.clear();
+      }
       return;
     }
     if (m.type === 'stop') {
@@ -52,6 +96,7 @@ const createExtLink = (opts) => {
     }
     if (m.type === 'res' && pending.has(m.id)) {
       const p = pending.get(m.id);
+      if (p.sock !== sock) return;
       pending.delete(m.id);
       clearTimeout(p.timer);
       const out = { ok: !!m.ok };
@@ -62,23 +107,28 @@ const createExtLink = (opts) => {
   };
 
   const attach = (sock) => {
-    if (client) { try { client.destroy(); } catch (_) {} }
-    client = sock;
-    hello = null;
+    if (clients.size >= MAX_CLIENTS) {
+      for (const s of clients.keys()) {
+        if (s !== active) { try { s.destroy(); } catch (_) {} break; }
+      }
+    }
+    clients.set(sock, { hello: null });
     let buf = '';
     sock.setEncoding('utf8');
     sock.on('data', (chunk) => {
       buf += chunk;
       if (buf.length > LINE_MAX) { buf = ''; sock.destroy(); return; }
       let i;
-      while ((i = buf.indexOf('\n')) !== -1) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line) onLine(line); }
+      while ((i = buf.indexOf('\n')) !== -1) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line) onLine(sock, line); }
     });
     const gone = () => {
-      if (client !== sock) return;
-      client = null;
-      hello = null;
-      failAll('extension_disconnected');
-      log('info', 'browser extension disconnected');
+      const entry = clients.get(sock);
+      if (!entry) return;
+      clients.delete(sock);
+      for (const [rid, s] of runClient) if (s === sock) runClient.delete(rid);
+      if (active === sock) { active = null; pickActive(); }
+      failFor(sock, 'extension_disconnected');
+      if (entry.hello) log('info', 'browser extension disconnected', { remaining: readyCount() });
     };
     sock.on('close', gone);
     sock.on('error', gone);
@@ -98,25 +148,35 @@ const createExtLink = (opts) => {
   });
 
   const close = () => {
-    failAll('extension_link_closed');
-    if (client) { try { client.destroy(); } catch (_) {} client = null; }
+    failFor(null, 'extension_link_closed');
+    for (const s of Array.from(clients.keys())) { try { s.destroy(); } catch (_) {} }
+    clients.clear();
+    runClient.clear();
+    active = null;
     if (server) { try { server.close(); } catch (_) {} server = null; }
     try { fs.unlinkSync(socketPath); } catch (_) {}
   };
 
   // Resolves with the extension's answer, or {ok:false,error} on timeout or disconnect.
   const request = (body, timeoutMs) => new Promise((resolve) => {
-    if (!client) return resolve({ ok: false, error: 'extension_not_connected' });
+    const runId = body && body.runId ? String(body.runId) : null;
+    const sock = pickFor(runId);
+    if (!sock) return resolve({ ok: false, error: 'extension_not_connected' });
+    if (runId) {
+      runClient.set(runId, sock);
+      while (runClient.size > MAX_RUN_PINS) runClient.delete(runClient.keys().next().value);
+    }
     const id = nextId++;
     const timer = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: 'extension_timeout' }); }, Math.max(1000, timeoutMs || 30000));
-    pending.set(id, { resolve, timer });
-    client.write(JSON.stringify(Object.assign({ type: 'cmd', id }, body)) + '\n');
+    pending.set(id, { sock, resolve, timer });
+    sock.write(JSON.stringify(Object.assign({ type: 'cmd', id }, body)) + '\n');
   });
 
   return {
     start, close, request,
-    connected: () => !!(client && hello),
-    info: () => hello,
+    connected: () => !!pickActive(),
+    info: () => { const s = pickActive(); return s ? clients.get(s).hello : null; },
+    clientCount: readyCount,
     onStop: (fn) => { stopHandlers.push(fn); },
     socketPath,
   };

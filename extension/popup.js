@@ -1,7 +1,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const ask = (type, extra) => chrome.runtime.sendMessage(Object.assign({ type }, extra || {}));
+let poll = null;
 const refresh = async () => {
+  clearTimeout(poll);
   const s = await ask('status');
   const agreed = !!(s && s.agreed);
   $('consent').hidden = agreed;
@@ -14,6 +16,7 @@ const refresh = async () => {
   $('status').textContent = s.daemon
     ? 'On. The agent works only in the "OBTO agent" tab group (' + s.tabs + ' tab' + (s.tabs === 1 ? '' : 's') + '), only on sites you approve.'
     : 'The OBTO bridge is not running on this computer. Start it with `obto-bridge start`.';
+  if (!s.daemon) poll = setTimeout(refresh, 1500);
 };
 $('review').addEventListener('click', () => { chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') }); window.close(); });
 $('enabled').addEventListener('change', async (e) => { await ask('enable', { on: e.target.checked }); $('msg').textContent = e.target.checked ? 'Turned on.' : 'Turned off. Anything the agent was doing here has stopped.'; refresh(); });
