@@ -22,13 +22,29 @@ const { DRIVER_ACTIONS } = require('./browser-driver');
 
 const ACTIONS = new Set(['ping', 'echo'].concat(DRIVER_ACTIONS));
 const ARGS_MAX_CHARS = 8000;
+const MAX_FUTURE_EXPIRY_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_PER_MINUTE = 60;
+const DEFAULT_MAX_INFLIGHT = 20;
 
-const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver }) => {
+const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver, maxPerMinute, maxInFlight }) => {
   const seen = new Map(); // cmdId -> handledAt, oldest first
+  const rateLimit = Number.isFinite(maxPerMinute) ? maxPerMinute : DEFAULT_MAX_PER_MINUTE;
+  const inflightCap = Number.isFinite(maxInFlight) ? maxInFlight : DEFAULT_MAX_INFLIGHT;
+  const recentTs = []; // timestamps of accepted commands in the last 60s
+  let inFlight = 0;
 
   const remember = (id) => {
     seen.set(id, Date.now());
     while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
+  };
+
+  const allowRate = (nowMs) => {
+    if (rateLimit <= 0) return true;
+    const cutoff = nowMs - 60000;
+    while (recentTs.length && recentTs[0] < cutoff) recentTs.shift();
+    if (recentTs.length >= rateLimit) return false;
+    recentTs.push(nowMs);
+    return true;
   };
 
   // Returns the result body that was posted (or would be, for a dropped command: null).
@@ -75,6 +91,7 @@ const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver }
     if (String(cmd.agentId || '') !== String(cfg.agentId || '')) return reply(false, { error: 'wrong_machine' });
     const exp = Date.parse(cmd.expiresAt || '');
     if (!Number.isFinite(exp) || exp < Date.now()) return reply(false, { error: 'expired' });
+    if (exp > Date.now() + MAX_FUTURE_EXPIRY_MS) return reply(false, { error: 'expires_too_far' });
     const action = String(cmd.action || '');
     if (!ACTIONS.has(action)) return reply(false, { error: 'not_implemented', message: 'Action "' + action.slice(0, 40) + '" is not available on this machine yet.' });
 
@@ -87,14 +104,19 @@ const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver }
       log('event', 'browser.cmd echo', { cmdId });
       return reply(true, { result: { echo: args } });
     }
+    if (!allowRate(startedAt)) return reply(false, { error: 'rate_limited', message: 'Too many browser commands in one minute on this machine.' });
+    if (inflightCap > 0 && inFlight >= inflightCap) return reply(false, { error: 'queue_full', message: 'Too many browser commands already queued on this machine.' });
     const driver = typeof getDriver === 'function' ? getDriver() : null;
     if (!driver) return reply(false, { error: 'driver_unavailable', message: 'The browser driver is not available on this machine.' });
     log('event', 'browser.cmd', { cmdId, action });
     let out;
+    inFlight += 1;
     try {
       out = await driver.run(Object.assign({}, cmd, { cmdId, action }), cfg);
     } catch (e) {
       out = { ok: false, error: 'driver_failed', message: e && e.message ? String(e.message).slice(0, 300) : null };
+    } finally {
+      inFlight -= 1;
     }
     const fields = out.ok ? { result: out.result } : { error: out.error, message: out.message || null, result: out.site ? { site: out.site } : undefined };
     return reply(!!out.ok, fields);

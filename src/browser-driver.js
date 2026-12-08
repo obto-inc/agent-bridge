@@ -21,7 +21,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { siteOf, siteFromInput, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal } = require('./browser-guards');
+const { siteOf, siteFromInput, isPrivateHost, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal } = require('./browser-guards');
 const { collectPage, elementInfo } = require('./browser-page');
 
 const TEXT_MAX = 30000;
@@ -143,7 +143,10 @@ const createBrowserDriver = (opts) => {
 
   // Stop from the overlay (or the daemon): close the window, refuse the rest of the run.
   const stop = async (reason) => {
-    if (activeRun) stoppedRuns.add(activeRun);
+    if (activeRun) {
+      stoppedRuns.add(activeRun);
+      while (stoppedRuns.size > 200) stoppedRuns.delete(stoppedRuns.values().next().value);
+    }
     log('info', 'browser stopped', { reason, runId: activeRun });
     const c = ctx;
     reset();
@@ -324,13 +327,16 @@ const createBrowserDriver = (opts) => {
       return fail('remote_grants_off', 'This machine accepts site grants only from its own CLI (obto-bridge browser allow).');
     }
     const site = siteFromInput(args.site);
-    if (!site) return fail('site_invalid');
+    if (!site || site === '__proto__' || site === 'constructor' || site === 'prototype') return fail('site_invalid');
+    if (isPrivateHost(site)) {
+      return fail('private_site_cli_only', 'Local or private-network sites (' + site + ') can only be allowed from the local CLI (obto-bridge browser allow ' + site + ').');
+    }
     const level = args.level === 'act' ? 'act' : 'read';
     if (args.scope === 'always') {
       if (!saveGrant) return fail('grant_not_saved');
       saveGrant(site, level);
     } else {
-      const g = runGrants.get(runId) || {};
+      const g = runGrants.get(runId) || Object.create(null);
       g[site] = level;
       runGrants.set(runId, g);
       while (runGrants.size > 50) runGrants.delete(runGrants.keys().next().value);
@@ -352,7 +358,12 @@ const createBrowserDriver = (opts) => {
       const action = String(cmd.action || '');
       const args = cmd.args && typeof cmd.args === 'object' ? cmd.args : {};
       // Machine grants plus this run's own grants; the higher level wins.
-      const grants = Object.assign({}, (cfg && cfg.browserGrants) || {});
+      const grants = Object.create(null);
+      const cfgGrants = (cfg && cfg.browserGrants) || {};
+      Object.keys(cfgGrants).forEach((s) => {
+        if (s === '__proto__' || s === 'constructor' || s === 'prototype') return;
+        if (cfgGrants[s] === 'read' || cfgGrants[s] === 'act') grants[s] = cfgGrants[s];
+      });
       const rg = runGrants.get(runId) || {};
       Object.keys(rg).forEach((s) => { if (grants[s] !== 'act') grants[s] = rg[s]; });
       // Spell out each grant's site family, so an extension running an older copy of

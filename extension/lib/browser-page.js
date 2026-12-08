@@ -58,7 +58,8 @@ function elementInfo(el) {
     label,
     placeholder: el.getAttribute('placeholder') || '',
     ariaLabel: el.getAttribute('aria-label') || '',
-    text: ((el.innerText || '') + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '')).trim().slice(0, 200),
+    title: el.getAttribute('title') || '',
+    text: ((el.innerText || '') + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim().slice(0, 200),
   };
 }
 
@@ -103,7 +104,8 @@ function markTarget(target, kind, marker) {
       label,
       placeholder: el.getAttribute('placeholder') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
-      text: ((el.innerText || '') + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '')).trim().slice(0, 200),
+      title: el.getAttribute('title') || '',
+      text: ((el.innerText || '') + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim().slice(0, 200),
     },
   };
 }
