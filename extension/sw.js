@@ -206,7 +206,22 @@ const takeShot = async (t, tab) => {
   await chrome.tabs.update(t.tabId, { active: true });
   await new Promise((r) => setTimeout(r, 300));
   const vp = (await inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null)) || [0, 0];
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
+  let dataUrl;
+  try {
+    dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
+  } catch (e1) {
+    // "image readback failed": the window is hidden or minimised, or the page draws protected
+    // video. Bring the window forward once and retry, then say what to do instead.
+    try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (_) {}
+    await new Promise((r) => setTimeout(r, 700));
+    try {
+      dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
+    } catch (e2) {
+      const err = new Error('screenshot_unavailable: Chrome could not capture this page (' + String((e2 && e2.message) || e2).slice(0, 80) + '). The window may be hidden, or the page plays protected video. Use read instead; do not retry the screenshot.');
+      err.code = 'screenshot_unavailable';
+      throw err;
+    }
+  }
   const raw = String(dataUrl || '').replace(/^data:image\/jpeg;base64,/, '');
   let out = { b64: raw, width: vp[0] || null, height: vp[1] || null, scale: 1 };
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
@@ -323,8 +338,27 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const retry = await inPage(t.tabId, P.collectPage, [{ refs: REFS_MAX, text: TEXT_MAX }]);
       if (retry) data = retry;
     }
-    const base = await summary(t.key, t.tabId);
     if (!data) return fail('page_unreadable');
+    // Cross-origin frames (course players, embedded apps) are invisible to the main-frame
+    // walk. Read their text too, but only frames on a site this machine has a read grant for.
+    try {
+      const top = await chrome.tabs.get(t.tabId);
+      let topOrigin = '';
+      try { topOrigin = new URL(top.url || '').origin; } catch (_) {}
+      const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
+      const ids = (hrefs || []).filter((f) => {
+        if (!f || f.frameId === 0) return false;
+        let o = '';
+        try { o = new URL(String(f.result || '')).origin; } catch (_) { return false; }
+        return o && o !== topOrigin && G.hasGrant(grants, G.siteOf(String(f.result)), 'read');
+      }).slice(0, 6).map((f) => f.frameId);
+      if (ids.length) {
+        const parts = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, func: P.collectPage, args: [{ refs: 0, text: TEXT_MAX }] });
+        const extra = (parts || []).map((x) => x && x.result && String(x.result.text || '').trim()).filter(Boolean);
+        if (extra.length) data = Object.assign({}, data, { text: (String(data.text || '') + '\n\n[Embedded frame text]\n' + extra.join('\n\n')).slice(0, TEXT_MAX * 2), frames: extra.length });
+      }
+    } catch (_) {}
+    const base = await summary(t.key, t.tabId);
     if (action === 'find') {
       const q = String(args.target || args.text || '').toLowerCase().trim();
       if (!q) return fail('target_required');
@@ -377,7 +411,11 @@ const doAction = async (action, args, grants, timeoutMs) => {
   }
 
   if (action === 'screenshot') {
-    const shot = await takeShot(t, tab);
+    let shot;
+    try { shot = await takeShot(t, tab); } catch (e) {
+      if (e && e.code === 'screenshot_unavailable') return fail('screenshot_unavailable', String(e.message).replace(/^screenshot_unavailable: /, ''));
+      throw e;
+    }
     if (shot.b64.length > SHOT_MAX_CHARS) return fail('screenshot_too_large', 'Use read instead.');
     return { ok: true, result: Object.assign(await summary(t.key, t.tabId), { jpegBase64: shot.b64, width: shot.width, height: shot.height, note: shotNote }) };
   }
@@ -414,9 +452,32 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const nowTab = await chrome.tabs.get(t.tabId);
     const nowSite = G.siteOf(nowTab.url || '');
     if (!G.hasGrant(grants, nowSite, need)) return fail('site_not_granted', (nowSite || 'This page') + ' needs a `' + need + '` grant on this machine.', { site: nowSite });
+    // A click that opens a new tab or window (course players, "open in new tab" links)
+    // used to leave the agent on the old page. Catch tabs opened by this one and follow.
+    const popped = [];
+    const onCreated = (nt) => { if (nt && nt.openerTabId === t.tabId) popped.push(nt.id); };
+    if (action === 'click') chrome.tabs.onCreated.addListener(onCreated);
     const nav = action === 'click' ? waitNav(t.tabId, Math.min(timeoutMs, 8000)) : null;
-    const r = await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
+    let r;
+    try {
+      r = await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
+      if (r && r.ok && action === 'click') await new Promise((res) => setTimeout(res, 1200));
+    } finally {
+      if (action === 'click') chrome.tabs.onCreated.removeListener(onCreated);
+    }
     if (!r || !r.ok) return fail((r && r.error) || 'action_failed');
+    if (popped.length) {
+      const nid = popped[popped.length - 1];
+      try { await addToGroup(nid); } catch (_) {}
+      const nkey = await idFor(nid);
+      await setState({ current: nkey });
+      await waitLoaded(nid, Math.min(timeoutMs, 10000));
+      const landedNew = await checkLanding(nid, grants);
+      if (landedNew) return landedNew;
+      const out = await summary(nkey, nid);
+      out.note = 'The click opened a new tab (' + nkey + '). You are now on it; the old tab is ' + t.key + '.';
+      return { ok: true, result: out };
+    }
     if (nav) {
       await nav;
       const landed = await checkLanding(t.tabId, grants);
