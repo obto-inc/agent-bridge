@@ -311,10 +311,10 @@ const hideVisual = (tabId) => inPage(tabId, P.hideAgentVisual, []).catch(() => {
 // image px). The agent clicks by x / y in image pixels; the scale is kept per tab.
 const takeShot = async (t, tab) => {
   await intoAgentWindow(t.tabId);
-  await chrome.tabs.update(t.tabId, { active: true });
+  await within(chrome.tabs.update(t.tabId, { active: true }), 3000, null);
   tab = await chrome.tabs.get(t.tabId);
   await new Promise((r) => setTimeout(r, 300));
-  const vp = (await inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null)) || [0, 0];
+  const vp = (await within(inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null), 2500, null)) || [0, 0];
   let dataUrl;
   try {
     // A window Chrome is not drawing (another macOS Space, fully covered) never answers
@@ -560,12 +560,15 @@ const doAction = async (action, args, grants, timeoutMs) => {
 
   if (action === 'screenshot') {
     let shot;
-    try { shot = await takeShot(t, tab); } catch (e) {
+    try {
+      shot = await within(takeShot(t, tab), 18000, null);
+      if (!shot) return fail('screenshot_unavailable', 'Chrome did not draw the agent window in time (another desktop Space or covered). Use read instead; do not retry the screenshot.');
+    } catch (e) {
       if (e && e.code === 'screenshot_unavailable') return fail('screenshot_unavailable', String(e.message).replace(/^screenshot_unavailable: /, ''));
       throw e;
     }
     if (shot.b64.length > SHOT_MAX_CHARS) return fail('screenshot_too_large', 'Use read instead.');
-    return { ok: true, result: Object.assign(await summary(t.key, t.tabId), { jpegBase64: shot.b64, width: shot.width, height: shot.height, note: shotNote }) };
+    return { ok: true, result: Object.assign((await within(summary(t.key, t.tabId).catch(() => null), 4000, null)) || { tab: t.key }, { jpegBase64: shot.b64, width: shot.width, height: shot.height, note: shotNote }) };
   }
 
   if (action === 'click' || action === 'type') {
