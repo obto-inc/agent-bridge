@@ -670,10 +670,34 @@ const doAction = async (action, args, grants, timeoutMs) => {
   return fail('not_implemented');
 };
 
+// Self-update for unpacked (developer) installs: when the files on disk carry a newer
+// manifest version, reload between commands. Store installs update through Chrome and
+// never see a different file version here. Saves the manual Reload click per fix.
+let busy = 0;
+let reloadDue = false;
+const newerOnDisk = async () => {
+  if (chrome.runtime.getManifest().update_url) return false; // store install
+  try {
+    const disk = await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json();
+    return !!disk.version && disk.version !== chrome.runtime.getManifest().version;
+  } catch (_) { return false; }
+};
+setInterval(async () => {
+  if (await newerOnDisk()) { reloadDue = true; if (!busy) chrome.runtime.reload(); }
+}, 15000);
+
 async function onMessage(m) {
   if (!m || typeof m !== 'object') return;
   if (m.type === 'daemon') { daemonUp = !!m.connected; badge(); return; }
   if (m.type !== 'cmd') return;
+  busy += 1;
+  try { await onCmd(m); } finally {
+    busy -= 1;
+    if (reloadDue && !busy) chrome.runtime.reload();
+  }
+}
+
+async function onCmd(m) {
   daemonUp = true;
   badge();
   const action = String(m.action || '');
