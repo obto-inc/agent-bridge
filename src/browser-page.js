@@ -38,6 +38,7 @@ function collectPage(max) {
   let hasShadow = false;
   let n = 0;
 
+  const imgNames = [];
   const pushText = (s) => {
     if (!s || textLen >= max.text) return;
     const t = s.replace(/\s+/g, ' ');
@@ -98,6 +99,12 @@ function collectPage(max) {
         }
       }
 
+      // Badge and logo names often live only in alt / aria-label (ServiceNow "My exams"
+      // certification badges): innerText drops them, so they are listed apart.
+      if (imgNames.length < 60 && (tagU === 'IMG' || tagU === 'SVG' || (node.getAttribute && node.getAttribute('role') === 'img'))) {
+        const nm = String((node.getAttribute && (node.getAttribute('alt') || node.getAttribute('aria-label') || node.getAttribute('title'))) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (nm.length > 1 && imgNames.indexOf(nm) < 0) imgNames.push(nm);
+      }
       if (BLOCK_TAGS[tagU]) pushNl();
       if (tagU === 'SLOT' && typeof node.assignedNodes === 'function') {
         const assigned = node.assignedNodes({ flatten: true });
@@ -137,7 +144,8 @@ function collectPage(max) {
   walk(document.body || document.documentElement, 0);
   const lightText = (document.body ? document.body.innerText : '').slice(0, max.text);
   const shadowText = chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max.text);
-  const text = hasShadow && shadowText.length > lightText.trim().length ? shadowText : lightText;
+  let text = hasShadow && shadowText.length > lightText.trim().length ? shadowText : lightText;
+  if (imgNames.length) text = (text + '\nImages (alt text): ' + imgNames.join(' | ')).slice(0, max.text + 4000);
   return { text, refs };
 }
 

@@ -279,3 +279,15 @@ test('scrollPage scrolls the inner container when the window cannot move, and sa
     assert.strictEqual(r2.atEnd, true);
   });
 });
+
+test('collectPage lists image alt text, such as certification badge names', () => {
+  const dom = makeDom();
+  const host = dom.el('sn-exams');
+  dom.body.appendChild(host);
+  const sr = dom.attachShadow(host);
+  sr.appendChild(dom.el('h2', {}, 'My Current Exams'));
+  sr.appendChild(dom.el('img', { alt: 'Certified System Administrator' }));
+  sr.appendChild(dom.el('img', { alt: '' }));
+  const page = withDom(dom, () => collectPage({ refs: 50, text: 5000 }));
+  assert.ok(/Images \(alt text\): Certified System Administrator/.test(page.text), page.text);
+});
