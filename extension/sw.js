@@ -317,7 +317,10 @@ const takeShot = async (t, tab) => {
   const vp = (await inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null)) || [0, 0];
   let dataUrl;
   try {
-    dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
+    // A window Chrome is not drawing (another macOS Space, fully covered) never answers
+    // the capture; fail in 6 s instead of the 30 s command timeout.
+    dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 6000, null);
+    if (!dataUrl) throw new Error('capture timed out: the agent window is not being drawn (another desktop Space or covered)');
   } catch (e1) {
     // "image readback failed": the window is hidden or minimised, or the page draws protected
     // video. Bring the window forward once and retry, then say what to do instead.
@@ -325,7 +328,8 @@ const takeShot = async (t, tab) => {
     try { const w = await chrome.windows.get(tab.windowId); if (w.state === 'minimized') await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }); } catch (_) {}
     await new Promise((r) => setTimeout(r, 700));
     try {
-      dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
+      dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 6000, null);
+      if (!dataUrl) throw new Error('capture timed out again');
     } catch (e2) {
       const err = new Error('screenshot_unavailable: Chrome could not capture this page (' + String((e2 && e2.message) || e2).slice(0, 80) + '). The window may be hidden, or the page plays protected video. Use read instead; do not retry the screenshot.');
       err.code = 'screenshot_unavailable';
