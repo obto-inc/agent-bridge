@@ -127,6 +127,32 @@ const idFor = async (tabId) => {
   return k;
 };
 
+// The agent works in its own Chrome window, opened unfocused, so activating its tab for a
+// screenshot (captureVisibleTab only sees the active tab) never switches the tab the user
+// is looking at. Divy 2026-12-09: "it brings me back to the tab OBTO is controlling".
+const agentWindow = async () => {
+  const st = await chrome.storage.local.get(['agentWin']);
+  if (st.agentWin) {
+    try { const w = await chrome.windows.get(st.agentWin); if (w && w.type === 'normal') return w.id; } catch (_) {}
+  }
+  const w = await chrome.windows.create({ focused: false, width: 1280, height: 900, url: 'about:blank' });
+  await chrome.storage.local.set({ agentWin: w.id });
+  return w.id;
+};
+// Move an agent tab (and its group) into the agent window if it sits in a user window.
+const intoAgentWindow = async (tabId) => {
+  try {
+    const wid = await agentWindow();
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.windowId === wid) return;
+    if (tab.groupId !== undefined && tab.groupId !== -1) {
+      try { await chrome.tabGroups.move(tab.groupId, { windowId: wid, index: -1 }); return; } catch (_) {}
+    }
+    await chrome.tabs.move(tabId, { windowId: wid, index: -1 });
+    try { await addToGroup(tabId); } catch (_) {}
+  } catch (_) {}
+};
+
 const addToGroup = async (tabId) => {
   const st = await getState();
   let gid = (await groupAlive(st.groupId)) ? st.groupId : null;
@@ -284,7 +310,9 @@ const hideVisual = (tabId) => inPage(tabId, P.hideAgentVisual, []).catch(() => {
 // a point in the image maps to the page by one known factor (scale = CSS px per
 // image px). The agent clicks by x / y in image pixels; the scale is kept per tab.
 const takeShot = async (t, tab) => {
+  await intoAgentWindow(t.tabId);
   await chrome.tabs.update(t.tabId, { active: true });
+  tab = await chrome.tabs.get(t.tabId);
   await new Promise((r) => setTimeout(r, 300));
   const vp = (await inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null)) || [0, 0];
   let dataUrl;
@@ -293,7 +321,8 @@ const takeShot = async (t, tab) => {
   } catch (e1) {
     // "image readback failed": the window is hidden or minimised, or the page draws protected
     // video. Bring the window forward once and retry, then say what to do instead.
-    try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (_) {}
+    // Un-minimise the agent window if needed, without taking focus from the user.
+    try { const w = await chrome.windows.get(tab.windowId); if (w.state === 'minimized') await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }); } catch (_) {}
     await new Promise((r) => setTimeout(r, 700));
     try {
       dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 });
@@ -388,10 +417,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
     let t = args.tab ? await resolveTab(args.tab) : (args.newTab ? null : await resolveTab(null));
     if (args.tab && !t) return fail('tab_not_found');
     if (t) {
+      await intoAgentWindow(t.tabId);
       await chrome.tabs.update(t.tabId, { url: String(args.url), active: true });
     } else {
-      const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
-      const created = await chrome.tabs.create({ url: String(args.url), active: true, windowId: win ? win.id : undefined });
+      const created = await chrome.tabs.create({ url: String(args.url), active: true, windowId: await agentWindow() });
       await addToGroup(created.id);
       t = { key: await idFor(created.id), tabId: created.id };
     }
@@ -682,8 +711,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       if (want) {
         const wsite = G.siteOf(want);
         if (!wsite || !G.hasGrant(grants, wsite, 'read')) return fail('site_not_granted', 'The click tried to open ' + (wsite || 'a page') + ', which has no grant on this machine.', { site: wsite });
-        const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
-        const created = await chrome.tabs.create({ url: want, active: true, windowId: win ? win.id : undefined, openerTabId: t.tabId });
+        const created = await chrome.tabs.create({ url: want, active: true, windowId: await agentWindow(), openerTabId: t.tabId });
         popped.push(created.id);
       }
     }
