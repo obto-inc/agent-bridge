@@ -10,37 +10,120 @@
 function collectPage(max) {
   const sel = 'a[href],button,input:not([type=hidden]),textarea,select,[role=button],[role=link],[role=checkbox],' +
     '[role=tab],[role=menuitem],[role=option],[contenteditable="true"]';
-  document.querySelectorAll('[data-obto-ref]').forEach((e) => e.removeAttribute('data-obto-ref'));
-  const refs = [];
-  let n = 0;
-  for (const el of document.querySelectorAll(sel)) {
-    if (refs.length >= max.refs) break;
-    if (el.closest('[data-obto-overlay]')) continue;
-    const r = el.getBoundingClientRect();
-    const st = getComputedStyle(el);
-    if ((r.width === 0 && r.height === 0) || st.visibility === 'hidden' || st.display === 'none') continue;
-    n += 1;
-    el.setAttribute('data-obto-ref', String(n));
-    const tag = el.tagName.toLowerCase();
-    const type = (el.getAttribute('type') || '').toLowerCase();
-    let role = el.getAttribute('role');
-    if (!role) {
-      if (tag === 'a') role = 'link';
-      else if (tag === 'button' || type === 'submit' || type === 'button') role = 'button';
-      else if (tag === 'select') role = 'select';
-      else if (type === 'checkbox' || type === 'radio') role = type;
-      else role = 'textbox';
+  const SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1 };
+  const BLOCK_TAGS = {
+    DIV: 1, P: 1, LI: 1, TR: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
+    SECTION: 1, ARTICLE: 1, HEADER: 1, FOOTER: 1, NAV: 1, MAIN: 1, ASIDE: 1,
+    BR: 1, HR: 1, DT: 1, DD: 1, BLOCKQUOTE: 1, PRE: 1, TABLE: 1, UL: 1, OL: 1,
+  };
+  const seenRoots = new WeakSet();
+  const clearRefs = (root, depth) => {
+    if (!root || depth > 15 || seenRoots.has(root)) return;
+    seenRoots.add(root);
+    try { root.querySelectorAll('[data-obto-ref]').forEach((e) => e.removeAttribute('data-obto-ref')); } catch (_) {}
+    const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < els.length; i += 1) {
+      const e = els[i];
+      if (e.hasAttribute && e.hasAttribute('data-obto-overlay')) continue;
+      if (e.shadowRoot) clearRefs(e.shadowRoot, depth + 1);
     }
-    const label = el.labels && el.labels[0] ? el.labels[0].innerText : '';
-    const btnValue = tag === 'input' && (type === 'submit' || type === 'button') ? el.value : '';
-    const name = (el.getAttribute('aria-label') || label || el.getAttribute('placeholder') || el.innerText ||
-      btnValue || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const item = { ref: n, role, name };
-    if (tag === 'a') item.href = el.href.split('#')[0].split('?')[0];
-    if (type === 'password') item.sensitive = true;
-    refs.push(item);
-  }
-  const text = (document.body ? document.body.innerText : '').slice(0, max.text);
+  };
+  clearRefs(document, 0);
+
+  const refs = [];
+  const seenEls = new WeakSet();
+  const chunks = [];
+  let textLen = 0;
+  let hasShadow = false;
+  let n = 0;
+
+  const pushText = (s) => {
+    if (!s || textLen >= max.text) return;
+    const t = s.replace(/\s+/g, ' ');
+    if (!t.trim()) return;
+    chunks.push(t);
+    textLen += t.length;
+  };
+  const pushNl = () => {
+    if (textLen >= max.text || !chunks.length) return;
+    if (chunks[chunks.length - 1] !== '\n') { chunks.push('\n'); textLen += 1; }
+  };
+
+  const walk = (node, depth) => {
+    if (!node || depth > 40) return;
+    if (node.nodeType === 3) {
+      pushText(node.nodeValue || '');
+      return;
+    }
+    if (node.nodeType !== 1 && node.nodeType !== 11) return;
+    if (node.nodeType === 1) {
+      if (seenEls.has(node)) return;
+      seenEls.add(node);
+      if (node.hasAttribute && node.hasAttribute('data-obto-overlay')) return;
+      const tagU = node.tagName ? node.tagName.toUpperCase() : '';
+      if (SKIP_TAGS[tagU]) return;
+      let st;
+      try { st = getComputedStyle(node); } catch (_) { st = null; }
+      if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
+
+      if (refs.length < max.refs && node.matches) {
+        let matched = false;
+        try { matched = node.matches(sel); } catch (_) {}
+        if (matched) {
+          const r = node.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) {
+            n += 1;
+            node.setAttribute('data-obto-ref', String(n));
+            const tag = tagU.toLowerCase();
+            const type = (node.getAttribute('type') || '').toLowerCase();
+            let role = node.getAttribute('role');
+            if (!role) {
+              if (tag === 'a') role = 'link';
+              else if (tag === 'button' || type === 'submit' || type === 'button') role = 'button';
+              else if (tag === 'select') role = 'select';
+              else if (type === 'checkbox' || type === 'radio') role = type;
+              else role = 'textbox';
+            }
+            const label = node.labels && node.labels[0] ? (node.labels[0].innerText || node.labels[0].textContent || '') : '';
+            const btnValue = tag === 'input' && (type === 'submit' || type === 'button') ? node.value : '';
+            const rawText = (node.innerText || '').trim() || (node.textContent || '').trim();
+            const name = (node.getAttribute('aria-label') || label || node.getAttribute('placeholder') || rawText ||
+              btnValue || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const item = { ref: n, role, name };
+            if (tag === 'a') item.href = (node.href || '').split('#')[0].split('?')[0];
+            if (type === 'password') item.sensitive = true;
+            refs.push(item);
+          }
+        }
+      }
+
+      if (BLOCK_TAGS[tagU]) pushNl();
+      if (tagU === 'SLOT' && typeof node.assignedNodes === 'function') {
+        const assigned = node.assignedNodes({ flatten: true });
+        if (assigned && assigned.length) {
+          for (let i = 0; i < assigned.length; i += 1) walk(assigned[i], depth + 1);
+          return;
+        }
+      }
+      if (node.shadowRoot) {
+        hasShadow = true;
+        walk(node.shadowRoot, depth + 1);
+        if (BLOCK_TAGS[tagU]) pushNl();
+        return;
+      }
+      const kids = node.childNodes;
+      for (let i = 0; i < kids.length; i += 1) walk(kids[i], depth + 1);
+      if (BLOCK_TAGS[tagU]) pushNl();
+      return;
+    }
+    const kids = node.childNodes;
+    for (let i = 0; i < kids.length; i += 1) walk(kids[i], depth + 1);
+  };
+
+  walk(document.body || document.documentElement, 0);
+  const lightText = (document.body ? document.body.innerText : '').slice(0, max.text);
+  const shadowText = chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max.text);
+  const text = hasShadow && shadowText.length > lightText.trim().length ? shadowText : lightText;
   return { text, refs };
 }
 
@@ -69,31 +152,62 @@ function elementInfo(el) {
 function markTarget(target, kind, marker) {
   const t = String(target || '').trim();
   if (!t) return { found: false };
-  document.querySelectorAll('[data-obto-target]').forEach((e) => e.removeAttribute('data-obto-target'));
+  const roots = [];
+  const seenRoots = new WeakSet();
+  const collectRoots = (root, depth) => {
+    if (!root || depth > 15 || seenRoots.has(root)) return;
+    seenRoots.add(root);
+    roots.push(root);
+    const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < els.length; i += 1) {
+      const e = els[i];
+      if (e.hasAttribute && e.hasAttribute('data-obto-overlay')) continue;
+      if (e.shadowRoot) collectRoots(e.shadowRoot, depth + 1);
+    }
+  };
+  collectRoots(document, 0);
+  for (let i = 0; i < roots.length; i += 1) {
+    try { roots[i].querySelectorAll('[data-obto-target]').forEach((e) => e.removeAttribute('data-obto-target')); } catch (_) {}
+  }
   const visible = (el) => {
+    if (el.closest && el.closest('[data-obto-overlay]')) return false;
     const r = el.getBoundingClientRect();
     const st = getComputedStyle(el);
     return !((r.width === 0 && r.height === 0) || st.visibility === 'hidden' || st.display === 'none');
   };
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   let el = null;
-  if (/^\d{1,4}$/.test(t)) el = document.querySelector('[data-obto-ref="' + t + '"]');
+  if (/^\d{1,4}$/.test(t)) {
+    for (let i = 0; i < roots.length && !el; i += 1) {
+      try { el = roots[i].querySelector('[data-obto-ref="' + t + '"]'); } catch (_) {}
+    }
+  }
   if (!el) {
     const q = norm(t);
     const fields = 'input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable="true"],[role=textbox]';
     const clicks = 'button,a[href],[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],input[type=submit],input[type=button],input[type=checkbox],input[type=radio],summary,label';
-    const nameOf = (e) => norm([e.getAttribute('aria-label'), e.labels && e.labels[0] ? e.labels[0].innerText : '',
-      e.getAttribute('placeholder'), e.getAttribute('title'), e.innerText, e.value && /submit|button/.test(e.type || '') ? e.value : ''].join(' '));
-    const pool = Array.from(document.querySelectorAll(kind === 'type' ? fields : clicks)).filter(visible);
-    el = pool.find((e) => norm(e.getAttribute('aria-label')) === q || norm(e.innerText) === q) ||
+    const textOf = (e) => (e.innerText || '').trim() || (e.textContent || '').trim();
+    const nameOf = (e) => norm([e.getAttribute('aria-label'), e.labels && e.labels[0] ? (e.labels[0].innerText || e.labels[0].textContent) : '',
+      e.getAttribute('placeholder'), e.getAttribute('title'), textOf(e), e.value && /submit|button/.test(e.type || '') ? e.value : ''].join(' '));
+    const sel = kind === 'type' ? fields : clicks;
+    const pool = [];
+    for (let i = 0; i < roots.length; i += 1) {
+      let list = [];
+      try { list = roots[i].querySelectorAll(sel); } catch (_) {}
+      for (let j = 0; j < list.length; j += 1) {
+        if (visible(list[j])) pool.push(list[j]);
+      }
+    }
+    el = pool.find((e) => norm(e.getAttribute('aria-label')) === q || norm(textOf(e)) === q) ||
       pool.find((e) => nameOf(e).indexOf(q) !== -1) || null;
   }
   if (!el) return { found: false };
   el.setAttribute('data-obto-target', marker);
   const tag = el.tagName.toLowerCase();
   const type = (el.getAttribute('type') || '').toLowerCase();
-  const label = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+  const label = el.labels && el.labels[0] ? (el.labels[0].innerText || el.labels[0].textContent || '') : '';
   const btnValue = tag === 'input' && (type === 'submit' || type === 'button') ? el.value : '';
+  const txt = (el.innerText || '').trim() || (el.textContent || '').trim();
   return {
     found: true,
     info: {
@@ -105,18 +219,46 @@ function markTarget(target, kind, marker) {
       placeholder: el.getAttribute('placeholder') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
       title: el.getAttribute('title') || '',
-      text: ((el.innerText || '') + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim().slice(0, 200),
+      text: (txt + ' ' + btnValue + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim().slice(0, 200),
     },
   };
 }
 
 // Extension step 2: act on the marked element (after the guards allowed it).
 function actOnTarget(marker, kind, text) {
-  const el = document.querySelector('[data-obto-target="' + marker + '"]');
+  const seenRoots = new WeakSet();
+  const findMarked = (root, depth) => {
+    if (!root || depth > 15 || seenRoots.has(root)) return null;
+    seenRoots.add(root);
+    try {
+      const hit = root.querySelector('[data-obto-target="' + marker + '"]');
+      if (hit) return hit;
+    } catch (_) {}
+    const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < els.length; i += 1) {
+      const e = els[i];
+      if (e.hasAttribute && e.hasAttribute('data-obto-overlay')) continue;
+      if (e.shadowRoot) {
+        const deep = findMarked(e.shadowRoot, depth + 1);
+        if (deep) return deep;
+      }
+    }
+    return null;
+  };
+  const el = findMarked(document, 0);
   if (!el) return { ok: false, error: 'target_gone' };
   el.removeAttribute('data-obto-target');
   try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) {}
   if (kind === 'click') {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width * 0.5;
+    const cy = r.top + r.height * 0.5;
+    try { el.focus({ preventScroll: true }); } catch (_) {}
+    const evInit = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+    try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, evInit))); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('mousedown', evInit)); } catch (_) {}
+    try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }, evInit))); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, evInit, { buttons: 0 }))); } catch (_) {}
     el.click();
     return { ok: true };
   }
@@ -133,8 +275,8 @@ function actOnTarget(marker, kind, text) {
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value');
   if (setter && setter.set) setter.set.call(el, String(text)); else el.value = String(text);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   return { ok: true };
 }
 
@@ -252,7 +394,26 @@ async function showAgentVisual(opts) {
 
   const action = String(o.action || 'idle');
   if (o.marker) {
-    const el = document.querySelector('[data-obto-target="' + o.marker + '"]');
+    const seenRoots = new WeakSet();
+    const findMarked = (root, depth) => {
+      if (!root || depth > 15 || seenRoots.has(root)) return null;
+      seenRoots.add(root);
+      try {
+        const hit = root.querySelector('[data-obto-target="' + o.marker + '"]');
+        if (hit) return hit;
+      } catch (_) {}
+      const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (let i = 0; i < els.length; i += 1) {
+        const e = els[i];
+        if (e.hasAttribute && e.hasAttribute(HOST_ATTR)) continue;
+        if (e.shadowRoot) {
+          const deep = findMarked(e.shadowRoot, depth + 1);
+          if (deep) return deep;
+        }
+      }
+      return null;
+    };
+    const el = findMarked(document, 0);
     if (el) {
       try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) {}
       await wait(40);

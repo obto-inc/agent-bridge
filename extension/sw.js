@@ -293,10 +293,15 @@ const doAction = async (action, args, grants, timeoutMs) => {
   if (!G.hasGrant(grants, site, need)) return fail('site_not_granted', (site || 'This page') + ' needs a `' + need + '` grant on this machine.', { site });
 
   if (action === 'read' || action === 'find') {
-    const [data] = await Promise.all([
+    let [data] = await Promise.all([
       inPage(t.tabId, P.collectPage, [{ refs: REFS_MAX, text: TEXT_MAX }]),
       showVisual(t.tabId, { action, label: action === 'find' ? 'Searching page' : 'Reading page' }),
     ]);
+    if (data && !String(data.text || '').trim() && (!Array.isArray(data.refs) || !data.refs.length)) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const retry = await inPage(t.tabId, P.collectPage, [{ refs: REFS_MAX, text: TEXT_MAX }]);
+      if (retry) data = retry;
+    }
     const base = await summary(t.key, t.tabId);
     if (!data) return fail('page_unreadable');
     if (action === 'find') {
