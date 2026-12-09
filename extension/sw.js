@@ -494,18 +494,35 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // Find the frame that is drawn at that point. Matching by the iframe's src origin
         // failed when the player redirected (src on one host, document on another) or sat
         // in a nested frame. Match by origin first, then by viewport size, on granted sites.
+        // Walk down from the iframe drawn at the point: pick the frame document that fills
+        // it (origin, then size), look at what is drawn there, and if that is another
+        // iframe (players nest them) go one level deeper. Point stays in each frame's own
+        // pixels. Only frames on granted sites are touched; only the final element is marked.
         const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] });
         const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
-        let pick = cands.filter((f) => { try { return new URL(String(f.result[0])).origin === forigin; } catch (_) { return false; } });
-        if (!pick.length && fsrc.w && fsrc.h) pick = cands.filter((f) => f.result[3] && Math.abs(f.result[1] - fsrc.w) <= 3 && Math.abs(f.result[2] - fsrc.h) <= 3);
-        if (!pick.length && cands.filter((f) => f.result[3]).length === 1) pick = cands.filter((f) => f.result[3]);
-        const ids = pick.map((f) => f.frameId);
-        if (ids.length) {
-          const res = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, args: [fsrc.x, fsrc.y, marker], func: (x, y, mk) => {
+        const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
+        const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
+        let level = { origin: forigin, w: fsrc.w, h: fsrc.h, x: fsrc.x, y: fsrc.y, topChild: true };
+        const used = new Set();
+        for (let depth = 0; depth < 4; depth += 1) {
+          let pool = cands.filter((f) => !used.has(f.frameId) && (level.topChild ? f.result[3] : !f.result[3]));
+          let pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
+          if (!pick.length) pick = pool.filter((f) => sameSize(f, level.w, level.h));
+          if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin);
+          if (pick.length !== 1) break;
+          const fid = pick[0].frameId;
+          used.add(fid);
+          const res = await inFrame(t.tabId, fid, (x, y, mk) => {
             let h = document.elementFromPoint(x, y);
             let g = 0;
             while (h && h.shadowRoot && g < 15) { const i = h.shadowRoot.elementFromPoint(x, y); if (!i || i === h) break; h = i; g += 1; }
             if (!h) return null;
+            if (h.tagName === 'IFRAME') {
+              const r = h.getBoundingClientRect();
+              let o = '';
+              try { o = new URL(h.src, location.href).origin; } catch (_) {}
+              return { nested: { origin: o, w: h.clientWidth, h: h.clientHeight, x: Math.round(x - r.left - (h.clientLeft || 0)), y: Math.round(y - r.top - (h.clientTop || 0)) } };
+            }
             let c = h;
             for (let k = 0; c && k < 10; k += 1) {
               if (c.matches && c.matches('button,a[href],[role=button],[role=link],input,select,summary,label')) break;
@@ -516,8 +533,11 @@ const doAction = async (action, args, grants, timeoutMs) => {
             h.setAttribute('data-obto-pt', Math.round(x) + ',' + Math.round(y));
             const v = e.tagName === 'INPUT' ? (e.value || '') : '';
             return { text: ((e.innerText || e.textContent || '') + ' ' + v + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().slice(0, 200) };
-          } });
-          probes = (res || []).filter((x) => x && x.result).map((x) => Object.assign({ frameId: x.frameId }, x.result));
+          }, [level.x, level.y, marker]).catch(() => null);
+          if (!res) break;
+          if (res.nested) { level = Object.assign({ topChild: false }, res.nested); continue; }
+          probes = [Object.assign({ frameId: fid }, res)];
+          break;
         }
       } catch (_) { probes = []; }
       if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame from ' + (fsite || 'another site') + ' that the agent could not reach. Use read to see the frame text, then click by the button\'s visible text.');
