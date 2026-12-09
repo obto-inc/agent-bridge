@@ -208,20 +208,59 @@ const inFrame = async (tabId, frameId, func, args) => {
 function hookOpen() {
   if (window.__obtoOpenHooked) return;
   window.__obtoOpenHooked = true;
+  const root = () => document.documentElement;
+  const note = (kind, msg) => {
+    try {
+      const prev = JSON.parse(root().getAttribute('data-obto-dialogs') || '[]');
+      prev.push(kind + ': ' + String(msg == null ? '' : msg).slice(0, 300));
+      root().setAttribute('data-obto-dialogs', JSON.stringify(prev.slice(-5)));
+    } catch (_) {}
+  };
   const orig = window.open;
   window.open = function (u) {
     let w = null;
     try { w = orig.apply(this, arguments); } catch (_) { w = null; }
     if (!w && u) {
-      try { document.documentElement.setAttribute('data-obto-popup', new URL(String(u), location.href).href); } catch (_) {}
+      try { root().setAttribute('data-obto-popup', new URL(String(u), location.href).href); } catch (_) {}
+      // Players that see a blocked popup show an alert and wait. Hand back a stand-in
+      // window so they carry on; the extension opens the real page itself.
+      const stub = { closed: false, focus() {}, blur() {}, close() { this.closed = true; }, postMessage() {}, location: { href: String(u) }, document: null, opener: window };
+      return stub;
     }
     return w;
   };
+  // A JS dialog freezes the page, and every later read times out until a person
+  // closes it. While the agent drives the tab, alerts are recorded and closed,
+  // confirm answers No (never agrees on the user's behalf), prompt answers nothing.
+  window.alert = function (m) { note('alert', m); };
+  window.confirm = function (m) { note('confirm (answered No)', m); return false; };
+  window.prompt = function (m) { note('prompt (answered nothing)', m); return null; };
 }
 const takePopup = () => {
-  const v = document.documentElement.getAttribute('data-obto-popup');
-  document.documentElement.removeAttribute('data-obto-popup');
-  return v || null;
+  const r = document.documentElement;
+  const v = r.getAttribute('data-obto-popup');
+  const d = r.getAttribute('data-obto-dialogs');
+  r.removeAttribute('data-obto-popup');
+  r.removeAttribute('data-obto-dialogs');
+  let dialogs = [];
+  try { dialogs = JSON.parse(d || '[]'); } catch (_) {}
+  return { url: v || null, dialogs };
+};
+// Hook every frame (players click and alert from inside frames), main world.
+const hookAll = async (tabId) => {
+  try { await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: hookOpen }); } catch (_) {}
+};
+const takeAll = async (tabId) => {
+  let rs = [];
+  try { rs = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: takePopup }); } catch (_) { rs = []; }
+  const out = { url: null, dialogs: [] };
+  for (const x of rs || []) {
+    const v = x && x.result;
+    if (!v) continue;
+    if (v.url && !out.url) out.url = v.url;
+    if (Array.isArray(v.dialogs)) out.dialogs = out.dialogs.concat(v.dialogs);
+  }
+  return out;
 };
 
 const showVisual = (tabId, opts) => inPage(tabId, P.showAgentVisual, [opts || {}]).catch(() => {});
@@ -354,6 +393,15 @@ const doAction = async (action, args, grants, timeoutMs) => {
   const tab = await chrome.tabs.get(t.tabId);
   const site = G.siteOf(tab.url || '');
   if (!G.hasGrant(grants, site, need)) return fail('site_not_granted', (site || 'This page') + ' needs a `' + need + '` grant on this machine.', { site });
+
+  // A page frozen by a JS dialog answers no script, so every read used to wait out the
+  // 30 s timeout twice and the run gave up. Check in 3 s and say what is wrong; then
+  // hook the page so later dialogs from it are recorded instead of freezing it.
+  if (action !== 'screenshot') {
+    const alive = await Promise.race([inPage(t.tabId, () => 1).catch(() => 0), new Promise((r) => setTimeout(() => r(-1), 3000))]);
+    if (alive === -1) return fail('page_frozen', 'The page is not responding: a dialog box (alert, confirm, leave-page) is probably open in the agent tab. Take a screenshot to see it, then ask the user to close it.');
+    await hookAll(t.tabId);
+  }
 
   if (action === 'read' || action === 'find') {
     let [data] = await Promise.all([
@@ -569,7 +617,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const nav = action === 'click' ? waitNav(t.tabId, Math.min(timeoutMs, 8000)) : null;
     let r;
     try {
-      if (action === 'click') await inPage(t.tabId, hookOpen, [], 'MAIN').catch(() => {});
+      await hookAll(t.tabId);
       try {
         r = frameTarget !== null
           ? await inFrame(t.tabId, frameTarget, P.actOnTarget, [marker, action, text])
@@ -587,8 +635,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
       if (action === 'click') chrome.tabs.onCreated.removeListener(onCreated);
     }
     if (!r || !r.ok) return fail((r && r.error) || 'action_failed');
+    const after = await takeAll(t.tabId);
+    const dialogNote = after.dialogs.length ? ' The page showed: ' + after.dialogs.join(' | ') : '';
     if (!popped.length && action === 'click') {
-      const want = await inPage(t.tabId, takePopup, [], 'MAIN').catch(() => null);
+      const want = after.url;
       if (want) {
         const wsite = G.siteOf(want);
         if (!wsite || !G.hasGrant(grants, wsite, 'read')) return fail('site_not_granted', 'The click tried to open ' + (wsite || 'a page') + ', which has no grant on this machine.', { site: wsite });
@@ -606,7 +656,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const landedNew = await checkLanding(nid, grants);
       if (landedNew) return landedNew;
       const out = await summary(nkey, nid);
-      out.note = 'The click opened a new tab (' + nkey + '). You are now on it; the old tab is ' + t.key + '.';
+      out.note = 'The click opened a new tab (' + nkey + '). You are now on it; the old tab is ' + t.key + '.' + dialogNote;
       return { ok: true, result: out };
     }
     if (nav) {
@@ -614,7 +664,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const landed = await checkLanding(t.tabId, grants);
       if (landed) return landed;
     }
-    return { ok: true, result: await summary(t.key, t.tabId) };
+    { const res = await summary(t.key, t.tabId); if (dialogNote) res.note = dialogNote.trim(); return { ok: true, result: res }; }
   }
 
   return fail('not_implemented');
