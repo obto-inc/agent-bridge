@@ -484,9 +484,11 @@ const doAction = async (action, args, grants, timeoutMs) => {
     // move, scroll the largest granted frame that can move.
     const overFrame = hasPt ? await inPage(t.tabId, (x, y) => { let e = document.elementFromPoint(x, y); for (let i = 0; e && e.shadowRoot && i < 15; i += 1) { const n = e.shadowRoot.elementFromPoint(x, y); if (!n || n === e) break; e = n; } if (!e || e.tagName !== 'IFRAME') return false; try { return !e.contentDocument; } catch (_) { return true; } }, [args.x * scale, args.y * scale]).catch(() => false) : false;
     const scrollFrames = async () => {
-      const fr = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth * window.innerHeight] }), 3000, [])) || [];
+      // Prefer the frame whose own document scrolls (the lesson body); outer player
+      // frames only hold small panels, which moved ~100 px and then read as "at end".
+      const fr = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => { const se = document.scrollingElement || document.documentElement; return [location.href, window.innerWidth * window.innerHeight, se ? (se.scrollHeight - window.innerHeight) : 0]; } }), 3000, [])) || [];
       const ids = fr.filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && f.result[1] > 40000 && G.hasGrant(grants, G.siteOf(String(f.result[0])), 'read'))
-        .sort((a, b) => b.result[1] - a.result[1]).map((f) => f.frameId).slice(0, 6);
+        .sort((a, b) => ((b.result[2] > 40 ? 1 : 0) - (a.result[2] > 40 ? 1 : 0)) || (b.result[1] - a.result[1])).map((f) => f.frameId).slice(0, 6);
       for (const fid of ids) {
         const r = await inFrame(t.tabId, fid, P.scrollPage, [dir, null, null]).catch(() => null);
         if (r && r.moved) return Object.assign({}, r, { target: 'embedded frame: ' + (r.target || '') });

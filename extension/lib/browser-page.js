@@ -297,6 +297,28 @@ function actOnTarget(marker, kind, text) {
     try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }, evInit))); } catch (_) {}
     try { el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, evInit, { buttons: 0 }))); } catch (_) {}
     el.click();
+    // Tabs, accordions and flip cards in course players (Articulate Rise) often ignore a
+    // synthetic click but react to the keyboard. If the control did not change state,
+    // focus it and press Enter, then Space.
+    let ctl = el;
+    for (let k = 0; ctl && k < 6; k += 1) {
+      if (ctl.getAttribute && (ctl.getAttribute('role') === 'tab' || ctl.hasAttribute('aria-selected') || ctl.hasAttribute('aria-expanded') || ctl.hasAttribute('aria-pressed'))) break;
+      ctl = ctl.parentElement || null;
+    }
+    if (ctl && ctl.getAttribute) {
+      const stateOf = () => [ctl.getAttribute('aria-selected'), ctl.getAttribute('aria-expanded'), ctl.getAttribute('aria-pressed')].join('|');
+      const was = stateOf();
+      const settle = Date.now() + 60;
+      while (Date.now() < settle) { /* let the click handler run its sync part */ }
+      if (stateOf() === was && ctl.getAttribute('aria-selected') !== 'true') {
+        try { ctl.focus({ preventScroll: true }); } catch (_) {}
+        for (const key of ['Enter', ' ']) {
+          const kopt = { key, code: key === ' ' ? 'Space' : 'Enter', keyCode: key === ' ' ? 32 : 13, which: key === ' ' ? 32 : 13, bubbles: true, cancelable: true, composed: true };
+          try { ctl.dispatchEvent(new KeyboardEvent('keydown', kopt)); ctl.dispatchEvent(new KeyboardEvent('keyup', kopt)); } catch (_) {}
+          if (stateOf() !== was) break;
+        }
+      }
+    }
     return { ok: true };
   }
   el.focus();
@@ -341,7 +363,10 @@ function scrollPage(direction, x, y) {
   };
   const moveEl = (el) => {
     const before = el.scrollTop;
-    el.scrollTop = before + sign * Math.max(200, Math.round(el.clientHeight * 0.8));
+    // behavior 'instant' overrides CSS scroll-behavior: smooth (Articulate Rise), which
+    // otherwise moved ~100 px before the check and read as "nothing moved".
+    const to = before + sign * Math.max(200, Math.round(el.clientHeight * 0.8));
+    try { el.scrollTo({ top: to, behavior: 'instant' }); } catch (_) { el.scrollTop = to; }
     return { moved: Math.abs(el.scrollTop - before) > 1, target: describe(el) };
   };
   let el = null;
@@ -374,7 +399,8 @@ function scrollPage(direction, x, y) {
   const wy = window.scrollY;
   const roomDown = se.scrollHeight - (wy + window.innerHeight);
   if ((sign > 0 && roomDown > 2) || (sign < 0 && wy > 2)) {
-    window.scrollBy(0, sign * Math.round(window.innerHeight * 0.8));
+    const wto = wy + sign * Math.round(window.innerHeight * 0.8);
+    try { window.scrollTo({ top: wto, behavior: 'instant' }); } catch (_) { window.scrollTo(0, wto); }
     if (Math.abs(window.scrollY - wy) > 1) return { moved: true, target: 'window' };
   }
   let best = null;
