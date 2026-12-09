@@ -192,12 +192,15 @@ const checkLanding = async (tabId, grants) => {
   return fail('site_not_granted', 'The page went to ' + (site || 'a non-web URL') + ', which has no grant on this machine.', { site });
 };
 
+// Every script call is bounded: a frame stuck loading or a page in a tight loop must
+// not hold the agent for the 30 s command timeout.
+const within = (p, ms, fallback) => Promise.race([p, new Promise((r) => setTimeout(() => r(fallback), ms))]);
 const inPage = async (tabId, func, args, world) => {
-  const r = await chrome.scripting.executeScript(Object.assign({ target: { tabId, frameIds: [0] }, func, args: args || [] }, world ? { world } : {}));
+  const r = await chrome.scripting.executeScript(Object.assign({ injectImmediately: true, target: { tabId, frameIds: [0] }, func, args: args || [] }, world ? { world } : {}));
   return r && r[0] ? r[0].result : undefined;
 };
 const inFrame = async (tabId, frameId, func, args) => {
-  const r = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args: args || [] });
+  const r = await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, frameIds: [frameId] }, func, args: args || [] }), 4000, null);
   return r && r[0] ? r[0].result : undefined;
 };
 
@@ -248,11 +251,11 @@ const takePopup = () => {
 };
 // Hook every frame (players click and alert from inside frames), main world.
 const hookAll = async (tabId) => {
-  try { await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: hookOpen }); } catch (_) {}
+  try { await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, allFrames: true }, world: 'MAIN', func: hookOpen }), 2500, null); } catch (_) {}
 };
 const takeAll = async (tabId) => {
   let rs = [];
-  try { rs = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: takePopup }); } catch (_) { rs = []; }
+  try { rs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, allFrames: true }, world: 'MAIN', func: takePopup }), 2500, [])) || []; } catch (_) { rs = []; }
   const out = { url: null, dialogs: [] };
   for (const x of rs || []) {
     const v = x && x.result;
@@ -420,7 +423,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const top = await chrome.tabs.get(t.tabId);
       let topOrigin = '';
       try { topOrigin = new URL(top.url || '').origin; } catch (_) {}
-      const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
+      const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => location.href }), 3000, [])) || [];
       const ids = (hrefs || []).filter((f) => {
         if (!f || f.frameId === 0) return false;
         let o = '';
@@ -428,7 +431,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
         return o && o !== topOrigin && G.hasGrant(grants, G.siteOf(String(f.result)), 'read');
       }).slice(0, 6).map((f) => f.frameId);
       if (ids.length) {
-        const parts = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, func: P.collectPage, args: [{ refs: 0, text: TEXT_MAX }] });
+        const parts = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, frameIds: ids }, func: P.collectPage, args: [{ refs: 0, text: TEXT_MAX }] }), 5000, [])) || [];
         const extra = (parts || []).map((x) => x && x.result && String(x.result.text || '').trim()).filter(Boolean);
         if (extra.length) data = Object.assign({}, data, { text: (String(data.text || '') + '\n\n[Embedded frame text: click its buttons by their visible text, e.g. target "Next"]\n' + extra.join('\n\n')).slice(0, TEXT_MAX * 2), frames: extra.length });
       }
@@ -518,7 +521,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // Not in the main page: try embedded cross-origin frames on granted sites
         // (course players, embedded apps), so "click Next" works inside them too.
         try {
-          const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
+          const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => location.href }), 3000, [])) || [];
           const ids = (hrefs || []).filter((f) => f && f.frameId !== 0 && G.hasGrant(grants, G.siteOf(String(f.result || '')), need)).map((f) => f.frameId).slice(0, 8);
           for (const fid of ids) {
             const ff = await inFrame(t.tabId, fid, P.markTarget, [String(args.target || ''), action, marker]).catch(() => null);
@@ -546,7 +549,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // it (origin, then size), look at what is drawn there, and if that is another
         // iframe (players nest them) go one level deeper. Point stays in each frame's own
         // pixels. Only frames on granted sites are touched; only the final element is marked.
-        const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] });
+        const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] }), 3000, [])) || [];
         const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
         const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
         const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
