@@ -26,6 +26,7 @@ function collectPage(max) {
       const e = els[i];
       if (e.hasAttribute && e.hasAttribute('data-obto-overlay')) continue;
       if (e.shadowRoot) clearRefs(e.shadowRoot, depth + 1);
+      if (e.tagName === 'IFRAME') { let cd = null; try { cd = e.contentDocument; } catch (_) {} if (cd) clearRefs(cd, depth + 1); }
     }
   };
   clearRefs(document, 0);
@@ -111,6 +112,19 @@ function collectPage(max) {
         if (BLOCK_TAGS[tagU]) pushNl();
         return;
       }
+      // Same-origin iframes (ServiceNow gsft_main and similar): their text and refs
+      // are part of what the user sees. Cross-origin frames stay unreadable.
+      if (tagU === 'IFRAME') {
+        let cd = null;
+        try { cd = node.contentDocument; } catch (_) {}
+        if (cd && (cd.body || cd.documentElement)) {
+          hasShadow = true;
+          pushNl();
+          walk(cd.body || cd.documentElement, depth + 1);
+          pushNl();
+        }
+        return;
+      }
       const kids = node.childNodes;
       for (let i = 0; i < kids.length; i += 1) walk(kids[i], depth + 1);
       if (BLOCK_TAGS[tagU]) pushNl();
@@ -163,6 +177,7 @@ function markTarget(target, kind, marker) {
       const e = els[i];
       if (e.hasAttribute && e.hasAttribute('data-obto-overlay')) continue;
       if (e.shadowRoot) collectRoots(e.shadowRoot, depth + 1);
+      if (e.tagName === 'IFRAME') { let cd = null; try { cd = e.contentDocument; } catch (_) {} if (cd) collectRoots(cd, depth + 1); }
     }
   };
   collectRoots(document, 0);
@@ -242,19 +257,33 @@ function actOnTarget(marker, kind, text) {
         const deep = findMarked(e.shadowRoot, depth + 1);
         if (deep) return deep;
       }
+      if (e.tagName === 'IFRAME') {
+        let cd = null;
+        try { cd = e.contentDocument; } catch (_) {}
+        if (cd) {
+          const deep = findMarked(cd, depth + 1);
+          if (deep) return deep;
+        }
+      }
     }
     return null;
   };
   const el = findMarked(document, 0);
   if (!el) return { ok: false, error: 'target_gone' };
   el.removeAttribute('data-obto-target');
-  try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) {}
+  // A target marked by markPoint (x/y from a screenshot) carries the point, in its
+  // own frame's coordinates: act exactly there and do not scroll.
+  const pt = el.getAttribute('data-obto-pt');
+  el.removeAttribute('data-obto-pt');
+  const point = pt && /^-?\d+,-?\d+$/.test(pt) ? pt.split(',').map(Number) : null;
+  if (!point) { try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) {} }
   if (kind === 'click') {
     const r = el.getBoundingClientRect();
-    const cx = r.left + r.width * 0.5;
-    const cy = r.top + r.height * 0.5;
+    const cx = point ? point[0] : r.left + r.width * 0.5;
+    const cy = point ? point[1] : r.top + r.height * 0.5;
     try { el.focus({ preventScroll: true }); } catch (_) {}
-    const evInit = { bubbles: true, cancelable: true, composed: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const evInit = { bubbles: true, cancelable: true, composed: true, view: win, clientX: cx, clientY: cy, button: 0, buttons: 1 };
     try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, evInit))); } catch (_) {}
     try { el.dispatchEvent(new MouseEvent('mousedown', evInit)); } catch (_) {}
     try { if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }, evInit))); } catch (_) {}
@@ -264,20 +293,99 @@ function actOnTarget(marker, kind, text) {
   }
   el.focus();
   if (el.isContentEditable) {
-    const sel = window.getSelection();
-    const range = document.createRange();
+    const sel = ((el.ownerDocument && el.ownerDocument.defaultView) || window).getSelection();
+    const range = (el.ownerDocument || document).createRange();
     range.selectNodeContents(el);
     sel.removeAllRanges();
     sel.addRange(range);
-    document.execCommand('insertText', false, String(text));
+    (el.ownerDocument || document).execCommand('insertText', false, String(text));
     return { ok: true };
   }
-  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const ew = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+  const proto = el.tagName === 'TEXTAREA' ? (ew.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (ew.HTMLInputElement || HTMLInputElement).prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value');
   if (setter && setter.set) setter.set.call(el, String(text)); else el.value = String(text);
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   return { ok: true };
+}
+
+// Extension step 1 of click / type by POINT (x, y in CSS pixels of the visible
+// viewport, from a screenshot): find what is drawn there, through open Shadow DOM
+// and same-origin iframes, tag it with a one-time marker plus the frame-local
+// point, and return what the guards need. Nothing is clicked or typed here.
+function markPoint(x, y, kind, marker) {
+  const px = Number(x);
+  const py = Number(y);
+  if (!isFinite(px) || !isFinite(py) || px < 0 || py < 0 || px > window.innerWidth || py > window.innerHeight) {
+    return { found: false, error: 'point_outside_view' };
+  }
+  let doc = document;
+  let lx = px;
+  let ly = py;
+  let hit = null;
+  for (let d = 0; d < 8; d += 1) {
+    hit = doc.elementFromPoint(lx, ly);
+    let guard = 0;
+    while (hit && hit.shadowRoot && guard < 15) {
+      guard += 1;
+      const inner = hit.shadowRoot.elementFromPoint(lx, ly);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    if (hit && hit.tagName === 'IFRAME') {
+      let cd = null;
+      try { cd = hit.contentDocument; } catch (_) {}
+      if (cd) {
+        const r = hit.getBoundingClientRect();
+        lx -= r.left + (hit.clientLeft || 0);
+        ly -= r.top + (hit.clientTop || 0);
+        doc = cd;
+        continue;
+      }
+    }
+    break;
+  }
+  if (!hit) return { found: false };
+  const clickSel = 'button,a[href],[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],' +
+    'input,select,textarea,summary,label,[contenteditable="true"]';
+  const fieldSel = 'input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,[contenteditable="true"],[role=textbox]';
+  const parentOf = (e) => e.parentElement || (e.getRootNode && e.getRootNode() && e.getRootNode().host) || null;
+  let owner = null;
+  for (let c = hit, i = 0; c && i < 10; c = parentOf(c), i += 1) {
+    let m = false;
+    try { m = c.matches && c.matches(clickSel); } catch (_) {}
+    if (m) { owner = c; break; }
+  }
+  let el = hit;
+  if (kind === 'type') {
+    let isField = false;
+    try { isField = !!(owner && owner.matches(fieldSel)); } catch (_) {}
+    if (isField) el = owner;
+    else if (!hit.isContentEditable) return { found: false, error: 'no_field_at_point' };
+  }
+  el.setAttribute('data-obto-target', marker);
+  el.setAttribute('data-obto-pt', Math.round(lx) + ',' + Math.round(ly));
+  const ie = owner || el;
+  const tag = ie.tagName.toLowerCase();
+  const type = (ie.getAttribute('type') || '').toLowerCase();
+  const label = ie.labels && ie.labels[0] ? (ie.labels[0].innerText || ie.labels[0].textContent || '') : '';
+  const btnValue = tag === 'input' && (type === 'submit' || type === 'button') ? ie.value : '';
+  const txt = ((ie.innerText || '').trim() || (ie.textContent || '').trim()).replace(/\s+/g, ' ');
+  return {
+    found: true,
+    info: {
+      tag, type,
+      autocomplete: ie.getAttribute('autocomplete') || '',
+      name: ie.getAttribute('name') || '',
+      id: ie.id || '',
+      label,
+      placeholder: ie.getAttribute('placeholder') || '',
+      ariaLabel: ie.getAttribute('aria-label') || '',
+      title: ie.getAttribute('title') || '',
+      text: (txt + ' ' + btnValue + ' ' + (ie.getAttribute('aria-label') || '') + ' ' + (ie.getAttribute('title') || '')).trim().slice(0, 200),
+    },
+  };
 }
 
 // Visual indicator while the OBTO agent controls a tab: a light purple
@@ -457,6 +565,6 @@ function hideAgentVisual() {
   return { ok: true };
 }
 
-const ObtoPage = { collectPage, elementInfo, markTarget, actOnTarget, showAgentVisual, hideAgentVisual };
+const ObtoPage = { collectPage, elementInfo, markTarget, markPoint, actOnTarget, showAgentVisual, hideAgentVisual };
 if (typeof module !== 'undefined' && module.exports) module.exports = ObtoPage;
 else self.ObtoPage = ObtoPage;

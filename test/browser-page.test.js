@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { collectPage, markTarget, actOnTarget } = require('../src/browser-page');
+const { collectPage, markTarget, markPoint, actOnTarget } = require('../src/browser-page');
 
 // Minimal DOM harness supporting open shadowRoot, querySelector/All, and events.
 function makeDom() {
@@ -212,4 +212,46 @@ test('markTarget finds Shadow DOM button by visible text when no ref is given', 
   const marked = withDom(dom, () => markTarget('My Credentials', 'click', 'm999'));
   assert.strictEqual(marked.found, true);
   assert.strictEqual(btn.getAttribute('data-obto-target'), 'm999');
+});
+
+test('markPoint finds the element drawn at x/y through Shadow DOM and actOnTarget clicks at that point', () => {
+  const dom = makeDom();
+  const host = dom.el('sn-header');
+  dom.body.appendChild(host);
+  const sr = dom.attachShadow(host);
+  const btn = dom.el('button', { 'aria-label': 'Account menu' });
+  sr.appendChild(btn);
+  const span = dom.el('span', {}, 'DV');
+  btn.appendChild(span);
+  span.parentElement = btn;
+  dom.doc.elementFromPoint = () => host;
+  sr.elementFromPoint = () => span;
+
+  withDom(dom, () => {
+    global.window = { innerWidth: 1200, innerHeight: 800 };
+    const marked = markPoint(640, 30, 'click', 'mpt1');
+    assert.strictEqual(marked.found, true);
+    assert.strictEqual(marked.info.ariaLabel, 'Account menu');
+    assert.strictEqual(span.getAttribute('data-obto-target'), 'mpt1');
+    assert.strictEqual(span.getAttribute('data-obto-pt'), '640,30');
+    const acted = actOnTarget('mpt1', 'click', '');
+    assert.deepStrictEqual(acted, { ok: true });
+    assert.strictEqual(span._clicked, 1);
+    assert.strictEqual(span._events[0].clientX, 640);
+    assert.strictEqual(span._events[0].clientY, 30);
+    assert.strictEqual(span.getAttribute('data-obto-pt'), null);
+  });
+});
+
+test('markPoint refuses a point outside the viewport and a type with no field there', () => {
+  const dom = makeDom();
+  const div = dom.el('div', {}, 'Dashboard');
+  dom.body.appendChild(div);
+  dom.doc.elementFromPoint = () => div;
+  withDom(dom, () => {
+    global.window = { innerWidth: 1200, innerHeight: 800 };
+    assert.strictEqual(markPoint(5000, 10, 'click', 'a').error, 'point_outside_view');
+    assert.strictEqual(markPoint(10, 10, 'type', 'b').error, 'no_field_at_point');
+    assert.strictEqual(markPoint(10, 10, 'click', 'c').found, true);
+  });
 });

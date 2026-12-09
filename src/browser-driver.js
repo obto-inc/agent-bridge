@@ -22,7 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { siteOf, siteFromInput, isPrivateHost, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal } = require('./browser-guards');
-const { collectPage, elementInfo } = require('./browser-page');
+const { collectPage, elementInfo, markPoint, actOnTarget } = require('./browser-page');
 
 const TEXT_MAX = 30000;
 const REFS_MAX = 200;
@@ -289,6 +289,36 @@ const createBrowserDriver = (opts) => {
       const b64 = buf.toString('base64');
       if (b64.length > SHOT_MAX_CHARS) return fail('screenshot_too_large', 'Use read instead.');
       return { ok: true, result: Object.assign(await summary(t.id, page), { jpegBase64: b64 }) };
+    }
+
+    // Click / type by point (x / y in screenshot pixels; screenshots here are CSS scale).
+    const hasPoint = (action === 'click' || action === 'type') && args.x !== undefined && args.y !== undefined &&
+      args.x !== null && args.y !== null && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y));
+    if (hasPoint) {
+      const text = String(args.text === undefined ? '' : args.text);
+      if (action === 'type' && text.length > TYPE_MAX) return fail('text_too_long');
+      const marker = 'm' + Math.random().toString(36).slice(2, 10);
+      const callIn = (fn, list) => '(' + fn.toString() + ').apply(null, ' + JSON.stringify(list) + ')';
+      const found = await page.evaluate(callIn(markPoint, [Number(args.x), Number(args.y), action, marker]))
+        .catch(() => null);
+      if (!found || !found.found) {
+        const why = found && found.error;
+        if (why === 'point_outside_view') return fail('point_outside_view', 'x / y is outside the visible page. Take a new screenshot and use its pixels.');
+        if (why === 'no_field_at_point') return fail('no_field_at_point', 'There is no text field at that point. Take a screenshot and aim at the field.');
+        return fail('target_not_found', 'Nothing is drawn at that point. Take a new screenshot.');
+      }
+      const refused = action === 'click' ? clickRefusal(found.info.text) : fieldRefusal(found.info);
+      if (refused) {
+        return fail(refused, action === 'click'
+          ? 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.'
+          : 'Passwords, payment, one-time codes, bank and ID numbers are typed by you, never by the agent.');
+      }
+      const r = await page.evaluate(callIn(actOnTarget, [marker, action, text]));
+      if (!r || !r.ok) return fail((r && r.error) || 'action_failed');
+      try { await page.waitForLoadState('domcontentloaded', { timeout: 3000 }); } catch (_) {}
+      const landed = await checkLanding(page, grants);
+      if (landed) return landed;
+      return { ok: true, result: await summary(t.id, page) };
     }
 
     if (action === 'click') {
