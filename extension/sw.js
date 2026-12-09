@@ -316,6 +316,7 @@ const takeShot = async (t, tab) => {
   await new Promise((r) => setTimeout(r, 300));
   const vp = (await within(inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null), 2500, null)) || [0, 0];
   let dataUrl;
+  let back = null;
   try {
     // A window Chrome is not drawing (another macOS Space, fully covered) never answers
     // the capture; fail in 6 s instead of the 30 s command timeout.
@@ -326,16 +327,29 @@ const takeShot = async (t, tab) => {
     // video. Bring the window forward once and retry, then say what to do instead.
     // Un-minimise the agent window if needed, without taking focus from the user.
     try { const w = await chrome.windows.get(tab.windowId); if (w.state === 'minimized') await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }); } catch (_) {}
-    await new Promise((r) => setTimeout(r, 700));
+    // macOS stops drawing a Chrome window that another window covers, so the capture never
+    // answers. When Chrome is already the app in front, raise the agent window for one
+    // capture and give focus straight back to the window the user was in (about 1 s).
+    // When another app is in front, do not raise Chrome over it.
+    try {
+      const last = await chrome.windows.getLastFocused();
+      if (last && last.focused && last.id !== tab.windowId) {
+        back = last.id;
+        await chrome.windows.update(tab.windowId, { focused: true });
+      }
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, back ? 500 : 700));
     try {
       dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 6000, null);
       if (!dataUrl) throw new Error('capture timed out again');
     } catch (e2) {
+      if (back) { try { await chrome.windows.update(back, { focused: true }); } catch (_) {} }
       const err = new Error('screenshot_unavailable: Chrome could not capture this page (' + String((e2 && e2.message) || e2).slice(0, 80) + '). The window may be hidden, or the page plays protected video. Use read instead; do not retry the screenshot.');
       err.code = 'screenshot_unavailable';
       throw err;
     }
   }
+  if (back) { try { await chrome.windows.update(back, { focused: true }); } catch (_) {} }
   const raw = String(dataUrl || '').replace(/^data:image\/jpeg;base64,/, '');
   let out = { b64: raw, width: vp[0] || null, height: vp[1] || null, scale: 1 };
   if (typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined') {
