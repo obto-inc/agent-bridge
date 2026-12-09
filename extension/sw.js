@@ -119,6 +119,14 @@ const addToGroup = async (tabId) => {
   const st = await getState();
   let gid = (await groupAlive(st.groupId)) ? st.groupId : null;
   const tab = await chrome.tabs.get(tabId);
+  // After an extension reload the stored group id is gone: adopt the open "OBTO agent"
+  // group in this window instead of starting another one.
+  if (gid === null) {
+    try {
+      const found = await chrome.tabGroups.query({ title: GROUP_TITLE, windowId: tab.windowId });
+      if (found && found.length) gid = found[0].id;
+    } catch (_) {}
+  }
   if (gid !== null) {
     const g = await chrome.tabGroups.get(gid);
     if (g.windowId !== tab.windowId) gid = null; // a group lives in one window
@@ -279,7 +287,9 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const site = G.siteOf(args.url);
     if (!site) return fail('url_not_allowed', 'Only http and https URLs can be opened.');
     if (!G.hasGrant(grants, site, need)) return fail('site_not_granted', site + ' has no grant on this machine.', { site });
-    let t = args.tab ? await resolveTab(args.tab) : null;
+    // One agent tab: open without `tab` reuses the current agent tab (it was making a new tab
+    // per open, 9 tabs in one course run). `newTab: true` still opens a second one.
+    let t = args.tab ? await resolveTab(args.tab) : (args.newTab ? null : await resolveTab(null));
     if (args.tab && !t) return fail('tab_not_found');
     if (t) {
       await chrome.tabs.update(t.tabId, { url: String(args.url), active: true });
