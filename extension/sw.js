@@ -382,7 +382,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       if (ids.length) {
         const parts = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, func: P.collectPage, args: [{ refs: 0, text: TEXT_MAX }] });
         const extra = (parts || []).map((x) => x && x.result && String(x.result.text || '').trim()).filter(Boolean);
-        if (extra.length) data = Object.assign({}, data, { text: (String(data.text || '') + '\n\n[Embedded frame text]\n' + extra.join('\n\n')).slice(0, TEXT_MAX * 2), frames: extra.length });
+        if (extra.length) data = Object.assign({}, data, { text: (String(data.text || '') + '\n\n[Embedded frame text: click its buttons by their visible text, e.g. target "Next"]\n' + extra.join('\n\n')).slice(0, TEXT_MAX * 2), frames: extra.length });
       }
     } catch (_) {}
     const base = await summary(t.key, t.tabId);
@@ -453,6 +453,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const marker = 'm' + Math.random().toString(36).slice(2, 10);
     const hasPoint = Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y)) && args.x !== null && args.y !== null && args.x !== '' && args.y !== '';
     let found;
+    let frameTarget = null;
     if (hasPoint) {
       const scale = Number(((await getState()).shots || {})[t.key]) || 1;
       found = await inPage(t.tabId, P.markPoint, [Number(args.x) * scale, Number(args.y) * scale, action, marker]);
@@ -465,9 +466,20 @@ const doAction = async (action, args, grants, timeoutMs) => {
     } else {
       if (!String(args.target || '').trim()) return fail('target_required', 'Give a ref or visible text as target, or x / y from a screenshot.');
       found = await inPage(t.tabId, P.markTarget, [String(args.target || ''), action, marker]);
+      if ((!found || !found.found) && !/^\d+$/.test(String(args.target).trim())) {
+        // Not in the main page: try embedded cross-origin frames on granted sites
+        // (course players, embedded apps), so "click Next" works inside them too.
+        try {
+          const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
+          const ids = (hrefs || []).filter((f) => f && f.frameId !== 0 && G.hasGrant(grants, G.siteOf(String(f.result || '')), need)).map((f) => f.frameId).slice(0, 8);
+          for (const fid of ids) {
+            const ff = await inFrame(t.tabId, fid, P.markTarget, [String(args.target || ''), action, marker]).catch(() => null);
+            if (ff && ff.found) { found = ff; frameTarget = fid; break; }
+          }
+        } catch (_) {}
+      }
       if (!found || !found.found) return fail('target_not_found', 'Nothing matches "' + String(args.target || '').slice(0, 80) + '". Take a screenshot and click by x / y, or use read for refs.');
     }
-    let frameTarget = null;
     // A point inside a cross-origin frame (course player, embedded app): look inside that
     // frame for what is drawn there, so the send / pay / delete guard still applies.
     if (found.info && found.info.frame) {
@@ -476,11 +488,18 @@ const doAction = async (action, args, grants, timeoutMs) => {
       let forigin = '';
       try { forigin = new URL(fsrc.src).origin; } catch (_) {}
       const fsite = G.siteOf(fsrc.src || '');
-      if (!fsite || !G.hasGrant(grants, fsite, need)) return fail('site_not_granted', 'That point is inside an embedded page from ' + (fsite || 'another site') + ', which needs a `' + need + '` grant on this machine.', { site: fsite });
+      if (fsite && !G.hasGrant(grants, fsite, need)) return fail('site_not_granted', 'That point is inside an embedded page from ' + (fsite || 'another site') + ', which needs a `' + need + '` grant on this machine.', { site: fsite });
       let probes = [];
       try {
-        const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
-        const ids = (hrefs || []).filter((f) => f && f.frameId !== 0 && (() => { try { return new URL(String(f.result)).origin === forigin; } catch (_) { return false; } })()).map((f) => f.frameId);
+        // Find the frame that is drawn at that point. Matching by the iframe's src origin
+        // failed when the player redirected (src on one host, document on another) or sat
+        // in a nested frame. Match by origin first, then by viewport size, on granted sites.
+        const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] });
+        const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
+        let pick = cands.filter((f) => { try { return new URL(String(f.result[0])).origin === forigin; } catch (_) { return false; } });
+        if (!pick.length && fsrc.w && fsrc.h) pick = cands.filter((f) => f.result[3] && Math.abs(f.result[1] - fsrc.w) <= 3 && Math.abs(f.result[2] - fsrc.h) <= 3);
+        if (!pick.length && cands.filter((f) => f.result[3]).length === 1) pick = cands.filter((f) => f.result[3]);
+        const ids = pick.map((f) => f.frameId);
         if (ids.length) {
           const res = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, args: [fsrc.x, fsrc.y, marker], func: (x, y, mk) => {
             let h = document.elementFromPoint(x, y);
@@ -501,7 +520,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
           probes = (res || []).filter((x) => x && x.result).map((x) => Object.assign({ frameId: x.frameId }, x.result));
         }
       } catch (_) { probes = []; }
-      if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame the agent cannot check. Use read to find the control, or ask the user to click it.');
+      if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame from ' + (fsite || 'another site') + ' that the agent could not reach. Use read to see the frame text, then click by the button\'s visible text.');
       for (const pr of probes) {
         const refusedF = G.clickRefusal(pr.text);
         if (refusedF) return fail(refusedF, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
@@ -531,9 +550,18 @@ const doAction = async (action, args, grants, timeoutMs) => {
     let r;
     try {
       if (action === 'click') await inPage(t.tabId, hookOpen, [], 'MAIN').catch(() => {});
-      r = frameTarget !== null
-        ? await inFrame(t.tabId, frameTarget, P.actOnTarget, [marker, action, text])
-        : await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
+      try {
+        r = frameTarget !== null
+          ? await inFrame(t.tabId, frameTarget, P.actOnTarget, [marker, action, text])
+          : await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
+      } catch (e) {
+        // The click started a navigation and the page went away before the script
+        // returned ("Frame was removed", "The page has been unloaded"). The click landed.
+        if (action === 'click' && /removed|unload|navigat|closed|No frame/i.test(String((e && e.message) || e))) r = { ok: true, navigated: true };
+        else throw e;
+      }
+      // Same race without an exception: the result simply never came back.
+      if (r === undefined && action === 'click') r = { ok: true, navigated: true };
       if (r && r.ok && action === 'click') await new Promise((res) => setTimeout(res, 1200));
     } finally {
       if (action === 'click') chrome.tabs.onCreated.removeListener(onCreated);
