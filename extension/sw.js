@@ -39,6 +39,18 @@ const getState = async () => {
   return { groupId: s.groupId === undefined ? null : s.groupId, current: s.current || null, nextRef: s.nextRef || 1, map: s.map || {}, shots: s.shots || {} };
 };
 const setState = (patch) => chrome.storage.session.set(patch);
+// A self-update reload clears storage.session, which would lose the agent's tab
+// mid-run. The state is carried across that one reload through storage.local.
+const carryAndReload = async () => {
+  try { await chrome.storage.local.set({ carry: await getState() }); } catch (_) {}
+  chrome.runtime.reload();
+};
+(async () => {
+  try {
+    const { carry } = await chrome.storage.local.get(['carry']);
+    if (carry) { await chrome.storage.session.set(carry); await chrome.storage.local.remove('carry'); }
+  } catch (_) {}
+})();
 
 const badge = () => {
   const on = !!(port && daemonUp);
@@ -462,10 +474,30 @@ const doAction = async (action, args, grants, timeoutMs) => {
   if (action === 'scroll') {
     const hasPt = typeof args.x === 'number' && typeof args.y === 'number';
     const scale = hasPt ? (((await getState()).shots || {})[t.key] || 1) : 1;
-    const [moved] = await Promise.all([
-      inPage(t.tabId, P.scrollPage, [args.direction === 'up' ? 'up' : 'down', hasPt ? args.x * scale : null, hasPt ? args.y * scale : null]),
-      showVisual(t.tabId, { action: 'scroll', label: 'Scrolling', direction: args.direction }),
-    ]);
+    const dir = args.direction === 'up' ? 'up' : 'down';
+    // Embedded players (cross-origin frames) scroll inside the frame, which the page
+    // walk cannot reach: Sonnet on the ServiceNow course found "scrolling inside the frame
+    // isn't registering". When the point is over such a frame, or the page itself did not
+    // move, scroll the largest granted frame that can move.
+    const overFrame = hasPt ? await inPage(t.tabId, (x, y) => { let e = document.elementFromPoint(x, y); for (let i = 0; e && e.shadowRoot && i < 15; i += 1) { const n = e.shadowRoot.elementFromPoint(x, y); if (!n || n === e) break; e = n; } if (!e || e.tagName !== 'IFRAME') return false; try { return !e.contentDocument; } catch (_) { return true; } }, [args.x * scale, args.y * scale]).catch(() => false) : false;
+    const scrollFrames = async () => {
+      const fr = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth * window.innerHeight] }), 3000, [])) || [];
+      const ids = fr.filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && f.result[1] > 40000 && G.hasGrant(grants, G.siteOf(String(f.result[0])), 'read'))
+        .sort((a, b) => b.result[1] - a.result[1]).map((f) => f.frameId).slice(0, 6);
+      for (const fid of ids) {
+        const r = await inFrame(t.tabId, fid, P.scrollPage, [dir, null, null]).catch(() => null);
+        if (r && r.moved) return Object.assign({}, r, { target: 'embedded frame: ' + (r.target || '') });
+      }
+      return null;
+    };
+    let moved = overFrame ? await scrollFrames() : null;
+    if (!moved) {
+      [moved] = await Promise.all([
+        inPage(t.tabId, P.scrollPage, [dir, hasPt ? args.x * scale : null, hasPt ? args.y * scale : null]),
+        showVisual(t.tabId, { action: 'scroll', label: 'Scrolling', direction: args.direction }),
+      ]);
+      if (!(moved && moved.moved) && !overFrame) moved = (await scrollFrames()) || moved;
+    }
     const out = await summary(t.key, t.tabId);
     const m = moved || {};
     out.scrolled = !!m.moved;
@@ -686,7 +718,7 @@ const newerOnDisk = async () => {
   } catch (_) { return false; }
 };
 setInterval(async () => {
-  if (await newerOnDisk()) { reloadDue = true; if (!busy) chrome.runtime.reload(); }
+  if (await newerOnDisk()) { reloadDue = true; if (!busy) carryAndReload(); }
 }, 15000);
 
 async function onMessage(m) {
@@ -696,7 +728,7 @@ async function onMessage(m) {
   busy += 1;
   try { await onCmd(m); } finally {
     busy -= 1;
-    if (reloadDue && !busy) chrome.runtime.reload();
+    if (reloadDue && !busy) carryAndReload();
   }
 }
 
