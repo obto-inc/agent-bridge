@@ -338,11 +338,18 @@ const doAction = async (action, args, grants, timeoutMs) => {
   }
 
   if (action === 'scroll') {
-    await Promise.all([
-      inPage(t.tabId, (dy) => { window.scrollBy(0, dy * 800); }, [args.direction === 'up' ? -1 : 1]),
+    const hasPt = typeof args.x === 'number' && typeof args.y === 'number';
+    const scale = hasPt ? (((await getState()).shots || {})[t.key] || 1) : 1;
+    const [moved] = await Promise.all([
+      inPage(t.tabId, P.scrollPage, [args.direction === 'up' ? 'up' : 'down', hasPt ? args.x * scale : null, hasPt ? args.y * scale : null]),
       showVisual(t.tabId, { action: 'scroll', label: 'Scrolling', direction: args.direction }),
     ]);
-    return { ok: true, result: await summary(t.key, t.tabId) };
+    const out = await summary(t.key, t.tabId);
+    const m = moved || {};
+    out.scrolled = !!m.moved;
+    out.scrollTarget = m.target || null;
+    if (!m.moved) out.note = 'Nothing moved: this part of the page is already at its ' + (args.direction === 'up' ? 'top' : 'end') + '. Do not scroll again here. Read the page, or scroll at x/y over the panel you want from a screenshot.';
+    return { ok: true, result: out };
   }
 
   if (action === 'back') {

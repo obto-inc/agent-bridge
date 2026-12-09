@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { collectPage, markTarget, markPoint, actOnTarget } = require('../src/browser-page');
+const { collectPage, markTarget, markPoint, scrollPage, actOnTarget } = require('../src/browser-page');
 
 // Minimal DOM harness supporting open shadowRoot, querySelector/All, and events.
 function makeDom() {
@@ -253,5 +253,29 @@ test('markPoint refuses a point outside the viewport and a type with no field th
     assert.strictEqual(markPoint(5000, 10, 'click', 'a').error, 'point_outside_view');
     assert.strictEqual(markPoint(10, 10, 'type', 'b').error, 'no_field_at_point');
     assert.strictEqual(markPoint(10, 10, 'click', 'c').found, true);
+  });
+});
+
+test('scrollPage scrolls the inner container when the window cannot move, and says when nothing moved', () => {
+  const dom = makeDom();
+  const host = dom.el('sn-page');
+  dom.body.appendChild(host);
+  const sr = dom.attachShadow(host);
+  const panel = dom.el('div', {}, 'My exams');
+  sr.appendChild(panel);
+  panel._style = { display: 'block', visibility: 'visible', overflowY: 'auto' };
+  panel.scrollHeight = 2000;
+  panel.clientHeight = 500;
+  panel.scrollTop = 0;
+  withDom(dom, () => {
+    global.window = { innerWidth: 1200, innerHeight: 800, scrollY: 0, scrollBy() {} };
+    const r1 = scrollPage('down');
+    assert.strictEqual(r1.moved, true);
+    assert.strictEqual(r1.target, 'div');
+    assert.strictEqual(panel.scrollTop, 400);
+    panel.scrollTop = 1500;
+    const r2 = scrollPage('down');
+    assert.strictEqual(r2.moved, false);
+    assert.strictEqual(r2.atEnd, true);
   });
 });

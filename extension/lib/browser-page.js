@@ -310,6 +310,87 @@ function actOnTarget(marker, kind, text) {
   return { ok: true };
 }
 
+// Scroll for the agent. window.scrollBy moved nothing on apps that scroll an inner
+// container (ServiceNow University "My exams": 25 scrolls, same screenshot). This
+// scrolls the container under (x, y) when given, else the window if it can move,
+// else the largest visible scrollable element (open Shadow DOM and same-origin
+// iframes included). Reports whether anything moved, so the agent can stop.
+function scrollPage(direction, x, y) {
+  const sign = direction === 'up' ? -1 : 1;
+  const canMove = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const ew = el.ownerDocument && el.ownerDocument.defaultView;
+    const st = ew && ew.getComputedStyle ? ew.getComputedStyle(el) : getComputedStyle(el);
+    if (!/(auto|scroll|overlay)/.test(st.overflowY)) return false;
+    if (el.scrollHeight <= el.clientHeight + 4) return false;
+    return sign > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 2 : el.scrollTop > 2;
+  };
+  const describe = (el) => {
+    if (!el) return 'window';
+    const id = el.id ? '#' + el.id : '';
+    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : '';
+    return el.tagName.toLowerCase() + id + cls;
+  };
+  const moveEl = (el) => {
+    const before = el.scrollTop;
+    el.scrollTop = before + sign * Math.max(200, Math.round(el.clientHeight * 0.8));
+    return { moved: Math.abs(el.scrollTop - before) > 1, target: describe(el) };
+  };
+  let el = null;
+  const px = Number(x);
+  const py = Number(y);
+  if (isFinite(px) && isFinite(py)) {
+    let doc = document;
+    let lx = px;
+    let ly = py;
+    for (let d = 0; d < 8 && doc; d += 1) {
+      let hit = doc.elementFromPoint(lx, ly);
+      let g = 0;
+      while (hit && hit.shadowRoot && g < 15) { const inner = hit.shadowRoot.elementFromPoint(lx, ly); if (!inner || inner === hit) break; hit = inner; g += 1; }
+      el = hit;
+      if (hit && hit.tagName === 'IFRAME') {
+        let sub = null;
+        try { sub = hit.contentDocument; } catch (_) { sub = null; }
+        if (!sub) break;
+        const r = hit.getBoundingClientRect();
+        lx -= r.left; ly -= r.top; doc = sub; continue;
+      }
+      break;
+    }
+    while (el && !canMove(el)) {
+      el = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+    }
+    if (el) return moveEl(el);
+  }
+  const se = document.scrollingElement || document.documentElement;
+  const wy = window.scrollY;
+  const roomDown = se.scrollHeight - (wy + window.innerHeight);
+  if ((sign > 0 && roomDown > 2) || (sign < 0 && wy > 2)) {
+    window.scrollBy(0, sign * Math.round(window.innerHeight * 0.8));
+    if (Math.abs(window.scrollY - wy) > 1) return { moved: true, target: 'window' };
+  }
+  let best = null;
+  let bestArea = 0;
+  let seen = 0;
+  const visit = (root) => {
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < all.length && seen < 20000; i += 1) {
+      const n = all[i];
+      seen += 1;
+      if (n.shadowRoot) visit(n.shadowRoot);
+      if (n.tagName === 'IFRAME') { let sub = null; try { sub = n.contentDocument; } catch (_) { sub = null; } if (sub) visit(sub); }
+      if (n.clientHeight < 80 || !canMove(n)) continue;
+      const r = n.getBoundingClientRect();
+      const w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      const h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+      if (!best || w * h > bestArea) { bestArea = w * h; best = n; }
+    }
+  };
+  visit(document);
+  if (best) return moveEl(best);
+  return { moved: false, target: 'none', atEnd: true };
+}
+
 // Extension step 1 of click / type by POINT (x, y in CSS pixels of the visible
 // viewport, from a screenshot): find what is drawn there, through open Shadow DOM
 // and same-origin iframes, tag it with a one-time marker plus the frame-local
@@ -565,6 +646,6 @@ function hideAgentVisual() {
   return { ok: true };
 }
 
-const ObtoPage = { collectPage, elementInfo, markTarget, markPoint, actOnTarget, showAgentVisual, hideAgentVisual };
+const ObtoPage = { collectPage, elementInfo, markTarget, markPoint, scrollPage, actOnTarget, showAgentVisual, hideAgentVisual };
 if (typeof module !== 'undefined' && module.exports) module.exports = ObtoPage;
 else self.ObtoPage = ObtoPage;

@@ -22,7 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { siteOf, siteFromInput, isPrivateHost, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal } = require('./browser-guards');
-const { collectPage, elementInfo, markPoint, actOnTarget } = require('./browser-page');
+const { collectPage, elementInfo, markPoint, scrollPage, actOnTarget } = require('./browser-page');
 
 const TEXT_MAX = 30000;
 const REFS_MAX = 200;
@@ -272,9 +272,14 @@ const createBrowserDriver = (opts) => {
     }
 
     if (action === 'scroll') {
-      const dy = args.direction === 'up' ? -1 : 1;
-      await page.mouse.wheel(0, dy * 800);
-      return { ok: true, result: await summary(t.id, page) };
+      const callIn = (fn, list) => '(' + fn.toString() + ').apply(null, ' + JSON.stringify(list) + ')';
+      const hasPt = typeof args.x === 'number' && typeof args.y === 'number';
+      const m = (await page.evaluate(callIn(scrollPage, [args.direction === 'up' ? 'up' : 'down', hasPt ? args.x : null, hasPt ? args.y : null])).catch(() => null)) || {};
+      const out = await summary(t.id, page);
+      out.scrolled = !!m.moved;
+      out.scrollTarget = m.target || null;
+      if (!m.moved) out.note = 'Nothing moved: this part of the page is already at its ' + (args.direction === 'up' ? 'top' : 'end') + '. Do not scroll again here. Read the page, or scroll at x/y over the panel you want from a screenshot.';
+      return { ok: true, result: out };
     }
 
     if (action === 'back') {
