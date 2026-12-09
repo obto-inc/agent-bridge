@@ -473,6 +473,9 @@ function markPoint(x, y, kind, marker) {
       ariaLabel: ie.getAttribute('aria-label') || '',
       title: ie.getAttribute('title') || '',
       text: (txt + ' ' + btnValue + ' ' + (ie.getAttribute('aria-label') || '') + ' ' + (ie.getAttribute('title') || '')).trim().slice(0, 200),
+      // A cross-origin frame: the guards cannot see inside from here. The extension
+      // checks what is drawn at frame.x / frame.y inside that frame before clicking.
+      frame: el.tagName === 'IFRAME' ? (() => { const fr = el.getBoundingClientRect(); return { src: String(el.src || ''), x: Math.round(lx - fr.left - (el.clientLeft || 0)), y: Math.round(ly - fr.top - (el.clientTop || 0)) }; })() : null,
     },
   };
 }

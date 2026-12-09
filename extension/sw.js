@@ -192,9 +192,36 @@ const checkLanding = async (tabId, grants) => {
   return fail('site_not_granted', 'The page went to ' + (site || 'a non-web URL') + ', which has no grant on this machine.', { site });
 };
 
-const inPage = async (tabId, func, args) => {
-  const r = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args: args || [] });
+const inPage = async (tabId, func, args, world) => {
+  const r = await chrome.scripting.executeScript(Object.assign({ target: { tabId, frameIds: [0] }, func, args: args || [] }, world ? { world } : {}));
   return r && r[0] ? r[0].result : undefined;
+};
+const inFrame = async (tabId, frameId, func, args) => {
+  const r = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args: args || [] });
+  return r && r[0] ? r[0].result : undefined;
+};
+
+// Runs in the page's own world before a click. A scripted click is not a user gesture,
+// so a page that opens its player with window.open gets blocked by Chrome's popup
+// blocker and nothing happens (ServiceNow "START COURSE"). The wrapper records the URL
+// the page tried to open; the extension then opens it itself in the agent's tab group.
+function hookOpen() {
+  if (window.__obtoOpenHooked) return;
+  window.__obtoOpenHooked = true;
+  const orig = window.open;
+  window.open = function (u) {
+    let w = null;
+    try { w = orig.apply(this, arguments); } catch (_) { w = null; }
+    if (!w && u) {
+      try { document.documentElement.setAttribute('data-obto-popup', new URL(String(u), location.href).href); } catch (_) {}
+    }
+    return w;
+  };
+}
+const takePopup = () => {
+  const v = document.documentElement.getAttribute('data-obto-popup');
+  document.documentElement.removeAttribute('data-obto-popup');
+  return v || null;
 };
 
 const showVisual = (tabId, opts) => inPage(tabId, P.showAgentVisual, [opts || {}]).catch(() => {});
@@ -440,6 +467,49 @@ const doAction = async (action, args, grants, timeoutMs) => {
       found = await inPage(t.tabId, P.markTarget, [String(args.target || ''), action, marker]);
       if (!found || !found.found) return fail('target_not_found', 'Nothing matches "' + String(args.target || '').slice(0, 80) + '". Take a screenshot and click by x / y, or use read for refs.');
     }
+    let frameTarget = null;
+    // A point inside a cross-origin frame (course player, embedded app): look inside that
+    // frame for what is drawn there, so the send / pay / delete guard still applies.
+    if (found.info && found.info.frame) {
+      if (action !== 'click') return fail('frame_type_unsupported', 'Typing inside this embedded frame is not supported yet. Click the field, then ask the user to type.');
+      const fsrc = found.info.frame;
+      let forigin = '';
+      try { forigin = new URL(fsrc.src).origin; } catch (_) {}
+      const fsite = G.siteOf(fsrc.src || '');
+      if (!fsite || !G.hasGrant(grants, fsite, need)) return fail('site_not_granted', 'That point is inside an embedded page from ' + (fsite || 'another site') + ', which needs a `' + need + '` grant on this machine.', { site: fsite });
+      let probes = [];
+      try {
+        const hrefs = await chrome.scripting.executeScript({ target: { tabId: t.tabId, allFrames: true }, func: () => location.href });
+        const ids = (hrefs || []).filter((f) => f && f.frameId !== 0 && (() => { try { return new URL(String(f.result)).origin === forigin; } catch (_) { return false; } })()).map((f) => f.frameId);
+        if (ids.length) {
+          const res = await chrome.scripting.executeScript({ target: { tabId: t.tabId, frameIds: ids }, args: [fsrc.x, fsrc.y, marker], func: (x, y, mk) => {
+            let h = document.elementFromPoint(x, y);
+            let g = 0;
+            while (h && h.shadowRoot && g < 15) { const i = h.shadowRoot.elementFromPoint(x, y); if (!i || i === h) break; h = i; g += 1; }
+            if (!h) return null;
+            let c = h;
+            for (let k = 0; c && k < 10; k += 1) {
+              if (c.matches && c.matches('button,a[href],[role=button],[role=link],input,select,summary,label')) break;
+              c = c.parentElement || (c.getRootNode && c.getRootNode().host) || null;
+            }
+            const e = c || h;
+            h.setAttribute('data-obto-target', mk);
+            h.setAttribute('data-obto-pt', Math.round(x) + ',' + Math.round(y));
+            const v = e.tagName === 'INPUT' ? (e.value || '') : '';
+            return { text: ((e.innerText || e.textContent || '') + ' ' + v + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().slice(0, 200) };
+          } });
+          probes = (res || []).filter((x) => x && x.result).map((x) => Object.assign({ frameId: x.frameId }, x.result));
+        }
+      } catch (_) { probes = []; }
+      if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame the agent cannot check. Use read to find the control, or ask the user to click it.');
+      for (const pr of probes) {
+        const refusedF = G.clickRefusal(pr.text);
+        if (refusedF) return fail(refusedF, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
+      }
+      if (probes.length > 1) return fail('frame_unchecked', 'Several embedded frames sit at that point. Take a new screenshot and aim again.');
+      found.info.text = probes[0].text;
+      frameTarget = probes[0].frameId;
+    }
     if (action === 'click') {
       const refused = G.clickRefusal(found.info.text);
       if (refused) return fail(refused, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
@@ -460,12 +530,25 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const nav = action === 'click' ? waitNav(t.tabId, Math.min(timeoutMs, 8000)) : null;
     let r;
     try {
-      r = await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
+      if (action === 'click') await inPage(t.tabId, hookOpen, [], 'MAIN').catch(() => {});
+      r = frameTarget !== null
+        ? await inFrame(t.tabId, frameTarget, P.actOnTarget, [marker, action, text])
+        : await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
       if (r && r.ok && action === 'click') await new Promise((res) => setTimeout(res, 1200));
     } finally {
       if (action === 'click') chrome.tabs.onCreated.removeListener(onCreated);
     }
     if (!r || !r.ok) return fail((r && r.error) || 'action_failed');
+    if (!popped.length && action === 'click') {
+      const want = await inPage(t.tabId, takePopup, [], 'MAIN').catch(() => null);
+      if (want) {
+        const wsite = G.siteOf(want);
+        if (!wsite || !G.hasGrant(grants, wsite, 'read')) return fail('site_not_granted', 'The click tried to open ' + (wsite || 'a page') + ', which has no grant on this machine.', { site: wsite });
+        const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+        const created = await chrome.tabs.create({ url: want, active: true, windowId: win ? win.id : undefined, openerTabId: t.tabId });
+        popped.push(created.id);
+      }
+    }
     if (popped.length) {
       const nid = popped[popped.length - 1];
       try { await addToGroup(nid); } catch (_) {}
