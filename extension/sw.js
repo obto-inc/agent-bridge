@@ -310,6 +310,24 @@ const hideVisual = (tabId) => inPage(tabId, P.hideAgentVisual, []).catch(() => {
 // a point in the image maps to the page by one known factor (scale = CSS px per
 // image px). The agent clicks by x / y in image pixels; the scale is kept per tab.
 const level0 = (f) => (f ? new URL(f.src || 'about:blank', 'https://x/').host + ':' + f.w + 'x' + f.h + '@' + f.x + ',' + f.y : '?');
+// What a click can change, in the page and every granted frame: text, scroll,
+// selection / expansion state and address. Compared before and after a click.
+const pageSig = async (tabId, grants) => {
+  const r = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, allFrames: true }, func: () => {
+    const txt = (document.body && document.body.innerText) || '';
+    let h = 5381;
+    for (let i = 0; i < txt.length; i += 1) h = ((h * 33) ^ txt.charCodeAt(i)) >>> 0;
+    let sc = 0;
+    document.querySelectorAll('*').forEach((e) => { if (e.scrollTop) sc += e.scrollTop; });
+    const n = (q) => { try { return document.querySelectorAll(q).length; } catch (_) { return 0; } };
+    return [location.href, txt.length, h, Math.round(window.scrollY), Math.round(sc),
+      n(':checked'), n('[aria-checked="true"]'), n('[aria-selected="true"]'), n('[aria-expanded="true"]'), n('[aria-pressed="true"]'), n('[disabled]'),
+      [...document.querySelectorAll('video,audio')].map((v) => (v.paused ? 0 : 1) + ':' + Math.floor(v.currentTime || 0)).join(',')].join('|');
+  } }), 4000, null)) || null;
+  if (!r) return null;
+  return r.filter((f) => f && (f.frameId === 0 || G.hasGrant(grants, G.siteOf(String(f.result || '').split('|')[0]), 'read')))
+    .map((f) => f.frameId + ':' + f.result).sort().join('\n');
+};
 const takeShot = async (t, tab) => {
   await intoAgentWindow(t.tabId);
   await within(chrome.tabs.update(t.tabId, { active: true }), 3000, null);
@@ -649,11 +667,14 @@ const doAction = async (action, args, grants, timeoutMs) => {
         why = 'frames=' + (hrefs || []).length + ' granted=' + cands.length + ' want=' + level0(fsrc) + ' have=' + cands.map((f) => G.siteOf(String(f.result[0])) + ':' + f.result[1] + 'x' + f.result[2] + (f.result[3] ? 't' : 'n')).join(',').slice(0, 300);
         const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
         const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
-        let level = { origin: forigin, w: fsrc.w, h: fsrc.h, x: fsrc.x, y: fsrc.y, topChild: true };
+        let level = { origin: forigin, u: String(fsrc.src || '').split('#')[0], w: fsrc.w, h: fsrc.h, x: fsrc.x, y: fsrc.y, topChild: true };
         const used = new Set();
         for (let depth = 0; depth < 4; depth += 1) {
           let pool = cands.filter((f) => !used.has(f.frameId) && (level.topChild ? f.result[3] : !f.result[3]));
-          let pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
+          // Exact document URL first: players keep an old lesson frame of the same size
+          // next to the live one, and a click there returns ok while nothing changes.
+          let pick = level.u ? pool.filter((f) => String(f.result[0]).split('#')[0] === level.u) : [];
+          if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin);
           if (pick.length > 1) {
@@ -684,7 +705,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
               const r = h.getBoundingClientRect();
               let o = '';
               try { o = new URL(h.src, location.href).origin; } catch (_) {}
-              return { nested: { origin: o, w: h.clientWidth, h: h.clientHeight, x: Math.round(x - r.left - (h.clientLeft || 0)), y: Math.round(y - r.top - (h.clientTop || 0)) } };
+              return { nested: { origin: o, u: String(h.src || '').split('#')[0], w: h.clientWidth, h: h.clientHeight, x: Math.round(x - r.left - (h.clientLeft || 0)), y: Math.round(y - r.top - (h.clientTop || 0)) } };
             }
             let c = h;
             for (let k = 0; c && k < 10; k += 1) {
@@ -730,6 +751,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
     const onCreated = (nt) => { if (nt && nt.openerTabId === t.tabId) popped.push(nt.id); };
     if (action === 'click') chrome.tabs.onCreated.addListener(onCreated);
     const nav = action === 'click' ? waitNav(t.tabId, Math.min(timeoutMs, 8000)) : null;
+    const sigBefore = action === 'click' ? await pageSig(t.tabId, grants).catch(() => null) : null;
     let r;
     try {
       await hookAll(t.tabId);
@@ -777,6 +799,12 @@ const doAction = async (action, args, grants, timeoutMs) => {
       await nav;
       const landed = await checkLanding(t.tabId, grants);
       if (landed) return landed;
+    }
+    if (action === 'click' && sigBefore && !r.navigated && !dialogNote) {
+      const sigAfter = await pageSig(t.tabId, grants).catch(() => null);
+      if (sigAfter && sigAfter === sigBefore) {
+        return fail('no_change', 'The click landed but nothing on the page changed: no new text, scroll, selection or page. The button is probably locked until something above it is done (a tab, card, flip card, knowledge check or video in this block), or the click hit a layer under the content. Scroll up and finish that block, or take a screenshot and click the element itself. Do not repeat the same click.');
+      }
     }
     { const res = await summary(t.key, t.tabId); if (dialogNote) res.note = dialogNote.trim(); return { ok: true, result: res }; }
   }
