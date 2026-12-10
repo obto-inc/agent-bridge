@@ -656,6 +656,22 @@ const doAction = async (action, args, grants, timeoutMs) => {
           let pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin);
+          if (pick.length > 1) {
+            // Players nest several frames of the same size (one empty or hidden). Keep the
+            // ones that are visible and draw a real element at the point.
+            const live = [];
+            for (const f of pick) {
+              const q = await inFrame(t.tabId, f.frameId, (x, y) => {
+                const h = document.elementFromPoint(x, y);
+                const tag = h ? h.tagName : '';
+                const textLen = (document.body && document.body.innerText || '').trim().length;
+                return { tag, textLen, hidden: document.hidden || document.visibilityState !== 'visible' };
+              }, [level.x, level.y]).catch(() => null);
+              if (q && !q.hidden && q.tag && q.tag !== 'HTML' && q.tag !== 'BODY' && (q.textLen > 0 || q.tag === 'IFRAME')) live.push(f);
+            }
+            why += ' | depth' + depth + ' tie=' + pick.length + '->' + live.length;
+            if (live.length >= 1) pick = [live[0]];
+          }
           if (pick.length !== 1) { why += ' | depth' + depth + ' pool=' + pool.length + ' pick=' + pick.length; break; }
           const fid = pick[0].frameId;
           used.add(fid);
