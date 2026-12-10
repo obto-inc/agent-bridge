@@ -309,6 +309,7 @@ const hideVisual = (tabId) => inPage(tabId, P.hideAgentVisual, []).catch(() => {
 // Screenshot of the visible tab, drawn at the page's CSS width (at most 1280 px), so
 // a point in the image maps to the page by one known factor (scale = CSS px per
 // image px). The agent clicks by x / y in image pixels; the scale is kept per tab.
+const level0 = (f) => (f ? new URL(f.src || 'about:blank', 'https://x/').host + ':' + f.w + 'x' + f.h + '@' + f.x + ',' + f.y : '?');
 const takeShot = async (t, tab) => {
   await intoAgentWindow(t.tabId);
   await within(chrome.tabs.update(t.tabId, { active: true }), 3000, null);
@@ -634,6 +635,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       const fsite = G.siteOf(fsrc.src || '');
       if (fsite && !G.hasGrant(grants, fsite, need)) return fail('site_not_granted', 'That point is inside an embedded page from ' + (fsite || 'another site') + ', which needs a `' + need + '` grant on this machine.', { site: fsite });
       let probes = [];
+      let why = 'start';
       try {
         // Find the frame that is drawn at that point. Matching by the iframe's src origin
         // failed when the player redirected (src on one host, document on another) or sat
@@ -644,6 +646,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // pixels. Only frames on granted sites are touched; only the final element is marked.
         const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] }), 3000, [])) || [];
         const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
+        why = 'frames=' + (hrefs || []).length + ' granted=' + cands.length + ' want=' + level0(fsrc) + ' have=' + cands.map((f) => G.siteOf(String(f.result[0])) + ':' + f.result[1] + 'x' + f.result[2] + (f.result[3] ? 't' : 'n')).join(',').slice(0, 300);
         const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
         const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
         let level = { origin: forigin, w: fsrc.w, h: fsrc.h, x: fsrc.x, y: fsrc.y, topChild: true };
@@ -653,7 +656,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
           let pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin);
-          if (pick.length !== 1) break;
+          if (pick.length !== 1) { why += ' | depth' + depth + ' pool=' + pool.length + ' pick=' + pick.length; break; }
           const fid = pick[0].frameId;
           used.add(fid);
           const res = await inFrame(t.tabId, fid, (x, y, mk) => {
@@ -678,13 +681,13 @@ const doAction = async (action, args, grants, timeoutMs) => {
             const v = e.tagName === 'INPUT' ? (e.value || '') : '';
             return { text: ((e.innerText || e.textContent || '') + ' ' + v + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().slice(0, 200) };
           }, [level.x, level.y, marker]).catch(() => null);
-          if (!res) break;
+          if (!res) { why += ' | depth' + depth + ' probe=null'; break; }
           if (res.nested) { level = Object.assign({ topChild: false }, res.nested); continue; }
           probes = [Object.assign({ frameId: fid }, res)];
           break;
         }
-      } catch (_) { probes = []; }
-      if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame from ' + (fsite || 'another site') + ' that the agent could not reach. Use read to see the frame text, then click by the button\'s visible text.');
+      } catch (e) { probes = []; why += ' | threw ' + String((e && e.message) || e).slice(0, 120); }
+      if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame from ' + (fsite || 'another site') + ' that the agent could not reach (' + why + '). Use read to see the frame text, then click by the button\'s visible text.');
       for (const pr of probes) {
         const refusedF = G.clickRefusal(pr.text, tab && tab.url);
         if (refusedF) return fail(refusedF, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
