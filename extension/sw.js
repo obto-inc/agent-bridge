@@ -320,7 +320,7 @@ const takeShot = async (t, tab) => {
   try {
     // A window Chrome is not drawing (another macOS Space, fully covered) never answers
     // the capture; fail in 6 s instead of the 30 s command timeout.
-    dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 6000, null);
+    dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 3000, null);
     if (!dataUrl) throw new Error('capture timed out: the agent window is not being drawn (another desktop Space or covered)');
   } catch (e1) {
     // "image readback failed": the window is hidden or minimised, or the page draws protected
@@ -333,8 +333,14 @@ const takeShot = async (t, tab) => {
     // When another app is in front, do not raise Chrome over it.
     try {
       const last = await chrome.windows.getLastFocused();
-      if (last && last.focused && last.id !== tab.windowId) {
+      // The user has not touched the keyboard or mouse for 45 s: raising Chrome over
+      // another app disturbs no one, so raise even when Chrome is not in front.
+      let away = false;
+      try { away = (await chrome.idle.queryState(45)) === 'idle'; } catch (_) {}
+      if (last && last.id !== tab.windowId && (last.focused || away)) {
         back = last.id;
+        await chrome.windows.update(tab.windowId, { focused: true });
+      } else if (away) {
         await chrome.windows.update(tab.windowId, { focused: true });
       }
     } catch (_) {}

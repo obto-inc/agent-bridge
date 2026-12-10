@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OBTO agent",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "description": "Lets your OBTO AI agent read and, with your approval, act on sites you allow, in its own tab group in your Chrome.",
   "homepage_url": "https://www.obto.co",
   "icons": {
@@ -16,7 +16,8 @@
     "tabGroups",
     "scripting",
     "nativeMessaging",
-    "storage"
+    "storage",
+    "idle"
   ],
   "host_permissions": [
     "<all_urls>"
