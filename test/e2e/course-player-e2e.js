@@ -31,6 +31,12 @@ const LESSON = `<!doctype html><html><body style="margin:0;font:16px sans-serif"
   <label style="display:block;padding:8px"><input type="radio" name="q" value="sgc"> Service Graph Connectors</label>
   <button id="start" style="padding:8px">START</button>
   <button id="next" style="padding:8px">NEXT</button>
+  <div style="display:flex;align-items:center;gap:8px">
+    <div style="overflow:hidden;width:300px;height:32px"><div id="track" style="display:flex;width:900px">
+      <div style="width:300px">Step 1 of 3: open the form</div><div style="width:300px">Step 2 of 3: fill the group</div><div style="width:300px">Step 3 of 3: save</div>
+    </div></div>
+    <button id="arrow" aria-label="Next step" style="padding:6px">&#8250;</button>
+  </div>
   <div id="log"></div>
   <iframe id="vid" style="width:360px;height:220px;border:0"></iframe>
 </div>
@@ -41,6 +47,10 @@ const LESSON = `<!doctype html><html><body style="margin:0;font:16px sans-serif"
   let started = false;
   document.querySelectorAll('input[name=q]').forEach((r) => r.addEventListener('change', () => tell('pick:' + r.value)));
   document.getElementById('start').onclick = () => { started = true; tell('start'); document.getElementById('log').textContent = 'Started'; };
+  // Walkthrough like Rise process blocks: every step's text is in the DOM; the arrow only
+  // slides the track (inline transform). Text, scroll and aria stay the same.
+  let stepIx = 0;
+  document.getElementById('arrow').onclick = () => { stepIx = Math.min(stepIx + 1, 2); document.getElementById('track').style.transform = 'translateX(' + (-300 * stepIx) + 'px)'; tell('step:' + stepIx); };
   // Locked until START: the click lands and does nothing at all.
   document.getElementById('next').onclick = () => { if (!started) return; tell('next'); document.getElementById('h').textContent = 'Lesson 11 - Summary'; };
 </script></body></html>`;
@@ -184,6 +194,12 @@ const step = async (name, fn) => {
       r = await run('click', await pointOf('#next'));
       assert.ok(r.ok, 'next: ' + JSON.stringify(r).slice(0, 300));
       assert.ok((await events()).includes('live:next'));
+    });
+
+    await step('walkthrough arrow that only slides the steps returns ok, not no_change', async () => {
+      const r = await run('click', await pointOf('#arrow'));
+      assert.ok((await events()).includes('live:step:1'), 'arrow click did not land');
+      assert.ok(r.ok, 'false no_change: ' + JSON.stringify(r).slice(0, 300));
     });
 
     const vframe = () => live().childFrames().find((f) => f.url().includes('/player'));

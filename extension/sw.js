@@ -320,9 +320,24 @@ const pageSig = async (tabId, grants) => {
     let sc = 0;
     document.querySelectorAll('*').forEach((e) => { if (e.scrollTop) sc += e.scrollTop; });
     const n = (q) => { try { return document.querySelectorAll(q).length; } catch (_) { return 0; } };
+    // Visual state that text misses: carousels and walkthroughs (Rise process / scenario
+    // blocks) keep every step in the DOM and only move or show them, through inline styles,
+    // state classes, aria-hidden or the image shown.
+    let v = 5381;
+    const add = (str) => { for (let i = 0; i < str.length; i += 1) v = ((v * 33) ^ str.charCodeAt(i)) >>> 0; };
+    const all = document.querySelectorAll('*');
+    for (let i = 0; i < all.length && i < 8000; i += 1) {
+      const e = all[i];
+      const st = e.getAttribute('style');
+      if (st) add(i + 's' + st);
+      const cl = typeof e.className === 'string' ? e.className : '';
+      if (/active|current|selected|visible|show|hidden|open|complete/i.test(cl)) add(i + 'c' + cl);
+      if (e.getAttribute('aria-hidden') === 'true') add(i + 'h');
+      if (e.tagName === 'IMG' && e.currentSrc) add(i + 'i' + e.currentSrc);
+    }
     return [location.href, txt.length, h, Math.round(window.scrollY), Math.round(sc),
       n(':checked'), n('[aria-checked="true"]'), n('[aria-selected="true"]'), n('[aria-expanded="true"]'), n('[aria-pressed="true"]'), n('[disabled]'),
-      [...document.querySelectorAll('video,audio')].map((v) => (v.paused ? 0 : 1) + ':' + Math.floor(v.currentTime || 0)).join(',')].join('|');
+      v, [...document.querySelectorAll('video,audio')].map((v) => (v.paused ? 0 : 1) + ':' + Math.floor(v.currentTime || 0)).join(',')].join('|');
   } }), 4000, null)) || null;
   if (!r) return null;
   return r.filter((f) => f && (f.frameId === 0 || G.hasGrant(grants, G.siteOf(String(f.result || '').split('|')[0]), 'read')))
@@ -891,7 +906,9 @@ const doAction = async (action, args, grants, timeoutMs) => {
       if (landed) return landed;
     }
     if (action === 'click' && sigBefore && !r.navigated && !dialogNote) {
-      const sigAfter = await pageSig(t.tabId, grants).catch(() => null);
+      let sigAfter = await pageSig(t.tabId, grants).catch(() => null);
+      // Slow animations: look once more before calling it a dead click.
+      if (sigAfter && sigAfter === sigBefore) { await new Promise((res) => setTimeout(res, 1500)); sigAfter = await pageSig(t.tabId, grants).catch(() => null); }
       if (sigAfter && sigAfter === sigBefore) {
         return fail('no_change', 'The click landed but nothing on the page changed: no new text, scroll, selection or page. The button is probably locked until something above it is done (a tab, card, flip card, knowledge check or video in this block), or the click hit a layer under the content. Scroll up and finish that block, or take a screenshot and click the element itself. Do not repeat the same click.');
       }
