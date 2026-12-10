@@ -662,18 +662,33 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // it (origin, then size), look at what is drawn there, and if that is another
         // iframe (players nest them) go one level deeper. Point stays in each frame's own
         // pixels. Only frames on granted sites are touched; only the final element is marked.
-        const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top] }), 3000, [])) || [];
+        const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top, (() => { const p = []; let w = window; for (let g = 0; w !== window.top && g < 10; g += 1) { const par = w.parent; let k = -1; for (let i = 0; i < par.frames.length; i += 1) { if (par.frames[i] === w) { k = i; break; } } p.unshift(k); w = par; } return p.join('/'); })()] }), 3000, [])) || [];
         const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
         why = 'frames=' + (hrefs || []).length + ' granted=' + cands.length + ' want=' + level0(fsrc) + ' have=' + cands.map((f) => G.siteOf(String(f.result[0])) + ':' + f.result[1] + 'x' + f.result[2] + (f.result[3] ? 't' : 'n')).join(',').slice(0, 300);
         const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
         const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
         let level = { origin: forigin, u: String(fsrc.src || '').split('#')[0], w: fsrc.w, h: fsrc.h, x: fsrc.x, y: fsrc.y, topChild: true };
+        const scale0 = Number(((await getState()).shots || {})[t.key]) || 1;
+        // Exact frame identity: the index path through window.frames from the top page.
+        // A child frame can find its own index in parent.frames even across origins.
+        try {
+          const ti = await within(inPage(t.tabId, (x, y) => {
+            let h = document.elementFromPoint(x, y);
+            let g = 0;
+            while (h && h.shadowRoot && g < 15) { const i = h.shadowRoot.elementFromPoint(x, y); if (!i || i === h) break; h = i; g += 1; }
+            if (!h || h.tagName !== 'IFRAME' || !h.contentWindow) return null;
+            for (let i = 0; i < window.frames.length; i += 1) if (window.frames[i] === h.contentWindow) return String(i);
+            return null;
+          }, [Number(args.x) * scale0, Number(args.y) * scale0]).catch(() => null), 2500, null);
+          if (ti !== null && ti !== undefined) level.path = ti;
+        } catch (_) {}
         const used = new Set();
         for (let depth = 0; depth < 4; depth += 1) {
           let pool = cands.filter((f) => !used.has(f.frameId) && (level.topChild ? f.result[3] : !f.result[3]));
           // Exact document URL first: players keep an old lesson frame of the same size
           // next to the live one, and a click there returns ok while nothing changes.
-          let pick = level.u ? pool.filter((f) => String(f.result[0]).split('#')[0] === level.u) : [];
+          let pick = level.path !== undefined ? pool.filter((f) => f.result[4] === level.path) : [];
+          if (!pick.length) pick = level.u ? pool.filter((f) => String(f.result[0]).split('#')[0] === level.u) : [];
           if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin && sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => sameSize(f, level.w, level.h));
           if (!pick.length) pick = pool.filter((f) => originOf(f.result[0]) === level.origin);
@@ -693,7 +708,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
             why += ' | depth' + depth + ' want ' + level.w + 'x' + level.h + ' tie=' + pick.length + '->' + live.length;
             if (live.length >= 1) pick = [live[0]];
           }
-          if (pick.length !== 1) { why += ' | depth' + depth + ' want ' + level.w + 'x' + level.h + ' pool=' + pool.length + ' pick=' + pick.length; break; }
+          if (pick.length !== 1) { why += ' | depth' + depth + ' path ' + level.path + ' want ' + level.w + 'x' + level.h + ' pool=' + pool.length + ' pick=' + pick.length; break; }
           const fid = pick[0].frameId;
           used.add(fid);
           const res = await inFrame(t.tabId, fid, (x, y, mk) => {
@@ -705,7 +720,9 @@ const doAction = async (action, args, grants, timeoutMs) => {
               const r = h.getBoundingClientRect();
               let o = '';
               try { o = new URL(h.src, location.href).origin; } catch (_) {}
-              return { nested: { origin: o, u: String(h.src || '').split('#')[0], w: h.clientWidth, h: h.clientHeight, x: Math.round(x - r.left - (h.clientLeft || 0)), y: Math.round(y - r.top - (h.clientTop || 0)) } };
+              let ix = -1;
+              for (let i = 0; i < window.frames.length; i += 1) if (window.frames[i] === h.contentWindow) { ix = i; break; }
+              return { nested: { idx: ix, origin: o, u: String(h.src || '').split('#')[0], w: h.clientWidth, h: h.clientHeight, x: Math.round(x - r.left - (h.clientLeft || 0)), y: Math.round(y - r.top - (h.clientTop || 0)) } };
             }
             let c = h;
             for (let k = 0; c && k < 10; k += 1) {
@@ -719,7 +736,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
             return { text: ((e.innerText || e.textContent || '') + ' ' + v + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().slice(0, 200) };
           }, [level.x, level.y, marker]).catch(() => null);
           if (!res) { why += ' | depth' + depth + ' probe=null'; break; }
-          if (res.nested) { level = Object.assign({ topChild: false }, res.nested); continue; }
+          if (res.nested) { const pp = pick[0].result[4]; level = Object.assign({ topChild: false }, res.nested); if (typeof pp === 'string' && res.nested.idx >= 0) level.path = (pp ? pp + '/' : '') + res.nested.idx; else delete level.path; continue; }
           probes = [Object.assign({ frameId: fid }, res)];
           break;
         }
