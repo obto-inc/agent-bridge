@@ -667,12 +667,12 @@ const doAction = async (action, args, grants, timeoutMs) => {
                 const textLen = (document.body && document.body.innerText || '').trim().length;
                 return { tag, textLen, hidden: document.hidden || document.visibilityState !== 'visible' };
               }, [level.x, level.y]).catch(() => null);
-              if (q && !q.hidden && q.tag && q.tag !== 'HTML' && q.tag !== 'BODY' && (q.textLen > 0 || q.tag === 'IFRAME')) live.push(f);
+              if (q && q.tag && q.tag !== 'HTML' && q.tag !== 'BODY' && (q.textLen > 0 || q.tag === 'IFRAME')) live.push(f);
             }
-            why += ' | depth' + depth + ' tie=' + pick.length + '->' + live.length;
+            why += ' | depth' + depth + ' want ' + level.w + 'x' + level.h + ' tie=' + pick.length + '->' + live.length;
             if (live.length >= 1) pick = [live[0]];
           }
-          if (pick.length !== 1) { why += ' | depth' + depth + ' pool=' + pool.length + ' pick=' + pick.length; break; }
+          if (pick.length !== 1) { why += ' | depth' + depth + ' want ' + level.w + 'x' + level.h + ' pool=' + pool.length + ' pick=' + pick.length; break; }
           const fid = pick[0].frameId;
           used.add(fid);
           const res = await inFrame(t.tabId, fid, (x, y, mk) => {
