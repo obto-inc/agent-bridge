@@ -32,8 +32,10 @@ const LESSON = `<!doctype html><html><body style="margin:0;font:16px sans-serif"
   <button id="start" style="padding:8px">START</button>
   <button id="next" style="padding:8px">NEXT</button>
   <div id="log"></div>
+  <iframe id="vid" style="width:360px;height:220px;border:0"></iframe>
 </div>
 <script>
+  document.getElementById('vid').src = 'http://video.localhost:' + location.port + '/player?who=' + encodeURIComponent(window.name || 'unnamed');
   const who = window.name || 'unnamed';
   const tell = (ev) => top.postMessage({ who, ev }, '*');
   let started = false;
@@ -50,6 +52,26 @@ const WRAP = (p2) => `<!doctype html><html><body style="margin:0">
   <iframe name="live" src="http://lesson.localhost:${p2}/lesson" style="position:absolute;left:0;top:0;width:936px;height:600px;border:0;z-index:3;background:#fff"></iframe>
   <iframe name="stale2" src="http://lesson.localhost:${p2}/lesson" style="position:absolute;left:0;top:0;width:936px;height:600px;border:0;z-index:2"></iframe>
 </div></body></html>`;
+
+// A custom video player like Vimeo / Kaltura: its own Play button calls video.play() unmuted,
+// which Chrome refuses without a real user gesture.
+const PLAYER = `<!doctype html><html><body style="margin:0;background:#111;color:#fff;font:14px sans-serif">
+<video id="v" src="/tone.wav" style="width:320px;height:150px;background:#000"></video>
+<div><button id="play" aria-label="Play video" style="padding:8px">Play</button></div>
+<script>
+  const who = new URLSearchParams(location.search).get('who') || 'unnamed';
+  const v = document.getElementById('v');
+  v.addEventListener('playing', () => top.postMessage({ who, ev: 'video:playing' }, '*'));
+  document.getElementById('play').onclick = () => { v.play().catch(() => {}); };
+</script></body></html>`;
+const WAV = (() => {
+  const rate = 8000; const n = rate * 3; const b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12);
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1) b.writeInt16LE(Math.round(3000 * Math.sin(i / 8)), 44 + i * 2);
+  return b;
+})();
 
 const TOP = (p2) => `<!doctype html><html><body style="margin:0;font:14px sans-serif;display:flex">
 <nav style="width:220px;padding:8px">
@@ -79,6 +101,8 @@ const step = async (name, fn) => {
   const srv2 = http.createServer((q, r) => {
     r.setHeader('content-type', 'text/html');
     if (q.url.startsWith('/wrap')) return r.end(WRAP(srv2.address().port));
+    if (q.url.startsWith('/player')) return r.end(PLAYER);
+    if (q.url.startsWith('/tone.wav')) { r.setHeader('content-type', 'audio/wav'); return r.end(WAV); }
     return r.end(LESSON);
   }).listen(0);
   await new Promise((res) => srv2.on('listening', res));
@@ -90,7 +114,7 @@ const step = async (name, fn) => {
   const link = createExtLink({ socketPath: sock }); await link.start();
   const ctx = await chromium.launchPersistentContext(profile, {
     headless: false, viewport: null, executablePath: process.env.CHROME || undefined,
-    args: ['--disable-extensions-except=' + R + '/extension', '--load-extension=' + R + '/extension', '--window-size=1280,900'],
+    args: ['--disable-extensions-except=' + R + '/extension', '--load-extension=' + R + '/extension', '--window-size=1280,900', '--autoplay-policy=document-user-activation-required'],
   });
   let exitCode = 0;
   try {
@@ -158,6 +182,29 @@ const step = async (name, fn) => {
       r = await run('click', await pointOf('#next'));
       assert.ok(r.ok, 'next: ' + JSON.stringify(r).slice(0, 300));
       assert.ok((await events()).includes('live:next'));
+    });
+
+    const vframe = () => live().childFrames().find((f) => f.url().includes('/player'));
+    const vpoint = async () => {
+      const b = await vframe().locator('#play').boundingBox();
+      return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
+    };
+
+    await step('play button in a player from an ungranted site names that site', async () => {
+      await run('screenshot', {});
+      const r = await run('click', await vpoint());
+      assert.strictEqual(r.ok, false, JSON.stringify(r).slice(0, 300));
+      assert.strictEqual(r.error, 'site_not_granted', JSON.stringify(r).slice(0, 300));
+      assert.strictEqual(r.site, 'video.localhost');
+    });
+
+    await step('after the grant, Play starts the video (muted fallback past the autoplay rule)', async () => {
+      cfg.browserGrants['video.localhost'] = 'act';
+      const r = await run('click', await vpoint());
+      assert.ok(r.ok, JSON.stringify(r).slice(0, 300));
+      const t = Date.now();
+      while (Date.now() - t < 4000 && !(await events()).includes('live:video:playing')) await agent.waitForTimeout(200);
+      assert.ok((await events()).includes('live:video:playing'), 'events: ' + (await events()).join(','));
     });
 
     await step('covered agent window: screenshot answers in under 20 s, never extension_timeout', async () => {

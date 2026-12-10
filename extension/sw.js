@@ -336,6 +336,29 @@ const takeShot = async (t, tab) => {
   const vp = (await within(inPage(t.tabId, () => [window.innerWidth, window.innerHeight]).catch(() => null), 2500, null)) || [0, 0];
   let dataUrl;
   let back = null;
+  // macOS stops drawing a Chrome window that other windows cover, and the page reports
+  // itself hidden. A capture then returns the last frame drawn (stale: the agent saw the
+  // same image after every action) or never answers. Raise the agent window when that
+  // disturbs no one (Chrome already in front, or the user idle 45 s); otherwise say so.
+  const hiddenNow = async () => (await within(inPage(t.tabId, () => document.visibilityState).catch(() => null), 2000, null)) === 'hidden';
+  if (await hiddenNow()) {
+    try {
+      const last = await chrome.windows.getLastFocused();
+      let away = false;
+      try { away = (await chrome.idle.queryState(45)) === 'idle'; } catch (_) {}
+      if (last && last.id !== tab.windowId && (last.focused || away)) {
+        back = last.focused ? last.id : null;
+        await chrome.windows.update(tab.windowId, { focused: true });
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } catch (_) {}
+    if (await hiddenNow()) {
+      if (back) { try { await chrome.windows.update(back, { focused: true }); } catch (_) {} }
+      const err = new Error('screenshot_unavailable: the OBTO agent window is behind other windows, so Chrome is not drawing it and a screenshot would show an old frame. Use read for text. If you need to see the page, ask the user to bring the OBTO agent window to the front (or leave Chrome in front), then take the screenshot again.');
+      err.code = 'screenshot_unavailable';
+      throw err;
+    }
+  }
   try {
     // A window Chrome is not drawing (another macOS Space, fully covered) never answers
     // the capture; fail in 6 s instead of the 30 s command timeout.
@@ -663,7 +686,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
         // iframe (players nest them) go one level deeper. Point stays in each frame's own
         // pixels. Only frames on granted sites are touched; only the final element is marked.
         const hrefs = (await within(chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: t.tabId, allFrames: true }, func: () => [location.href, window.innerWidth, window.innerHeight, window.parent === window.top, (() => { const p = []; let w = window; for (let g = 0; w !== window.top && g < 10; g += 1) { const par = w.parent; let k = -1; for (let i = 0; i < par.frames.length; i += 1) { if (par.frames[i] === w) { k = i; break; } } p.unshift(k); w = par; } return p.join('/'); })()] }), 3000, [])) || [];
-        const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result) && G.hasGrant(grants, G.siteOf(String(f.result[0])), need));
+        const granted = (f) => G.hasGrant(grants, G.siteOf(String(f.result[0])), need);
+        // All frames take part in finding the one under the point; a frame on a site without
+        // a grant (a video player such as Vimeo or Kaltura) is then named, never touched.
+        const cands = (hrefs || []).filter((f) => f && f.frameId !== 0 && Array.isArray(f.result));
         why = 'frames=' + (hrefs || []).length + ' granted=' + cands.length + ' want=' + level0(fsrc) + ' have=' + cands.map((f) => G.siteOf(String(f.result[0])) + ':' + f.result[1] + 'x' + f.result[2] + (f.result[3] ? 't' : 'n')).join(',').slice(0, 300);
         const sameSize = (f, w, h) => w && h && Math.abs(f.result[1] - w) <= 3 && Math.abs(f.result[2] - h) <= 3;
         const originOf = (u) => { try { return new URL(String(u)).origin; } catch (_) { return ''; } };
@@ -696,7 +722,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
             // Players nest several frames of the same size (one empty or hidden). Keep the
             // ones that are visible and draw a real element at the point.
             const live = [];
-            for (const f of pick) {
+            for (const f of pick.filter(granted)) {
               const q = await inFrame(t.tabId, f.frameId, (x, y) => {
                 const h = document.elementFromPoint(x, y);
                 const tag = h ? h.tagName : '';
@@ -709,6 +735,10 @@ const doAction = async (action, args, grants, timeoutMs) => {
             if (live.length >= 1) pick = [live[0]];
           }
           if (pick.length !== 1) { why += ' | depth' + depth + ' path ' + level.path + ' want ' + level.w + 'x' + level.h + ' pool=' + pool.length + ' pick=' + pick.length; break; }
+          if (!granted(pick[0])) {
+            const site = G.siteOf(String(pick[0].result[0]));
+            return fail('site_not_granted', 'That point is inside an embedded player from ' + site + ' (often a video). Ask the user for it with browser_allow_site (site ' + site + ', level act), then click the same point again.', { site });
+          }
           const fid = pick[0].frameId;
           used.add(fid);
           const res = await inFrame(t.tabId, fid, (x, y, mk) => {

@@ -319,6 +319,31 @@ function actOnTarget(marker, kind, text) {
         }
       }
     }
+    // Video players: a synthetic click carries no user activation, so Chrome's autoplay
+    // policy blocks an unmuted play(). When the click hit a video or a play control and
+    // every video here is still paused, start the nearest one muted (allowed without a
+    // gesture; course players count muted watching).
+    try {
+      const doc = el.ownerDocument || document;
+      const vids = Array.prototype.slice.call(doc.querySelectorAll('video'));
+      if (vids.length) {
+        const label = String((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || el.textContent || '').toLowerCase();
+        const isVid = el.tagName === 'VIDEO';
+        let playish = isVid || /\bplay\b|start video|watch/.test(label);
+        if (!playish && el.closest) { try { playish = !!el.closest('[class*="play" i],[class*="video" i],[class*="player" i],[aria-label*="play" i]'); } catch (_) {} }
+        if (playish) {
+          const dist = (v) => { const b = v.getBoundingClientRect(); const dx = Math.max(b.left - cx, 0, cx - b.right); const dy = Math.max(b.top - cy, 0, cy - b.bottom); return dx * dx + dy * dy; };
+          const target = isVid ? el : vids.slice().sort((a, b) => dist(a) - dist(b))[0];
+          setTimeout(() => {
+            if (vids.every((v) => v.paused) && target) {
+              target.muted = true;
+              const pr = target.play();
+              if (pr && pr.catch) pr.catch(() => {});
+            }
+          }, 250);
+        }
+      }
+    } catch (_) {}
     return { ok: true };
   }
   el.focus();
