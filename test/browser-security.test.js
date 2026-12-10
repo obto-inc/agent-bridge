@@ -272,3 +272,16 @@ test('visual overlay: Trusted-Types safe (no innerHTML, no eval, no remote URLs)
   assert.ok(!/\beval\s*\(|new\s+Function\s*\(/.test(pageSrc), 'no dynamic code eval');
   assert.ok(!/https?:\/\/(?!www\.w3\.org\/2000\/svg)/.test(pageSrc), 'no remote URLs except SVG namespace');
 });
+
+test('quiz Submit is allowed only inside a course player', () => {
+  const player = 'https://learning.servicenow.com/lxp/en/pages/learning-course?id=learning_course&course_id=x';
+  assert.strictEqual(clickRefusal('SUBMIT', player), null);
+  assert.strictEqual(clickRefusal('Check answer', player), null);
+  assert.strictEqual(clickRefusal('Submit', 'https://learning.servicenow.com/now/lxp/home'), 'commit_action');
+  assert.strictEqual(clickRefusal('Submit', 'https://example.com/learning-course'), 'commit_action');
+  assert.strictEqual(clickRefusal('Submit', 'https://learning.servicenow.com.evil.com/learning-course'), 'commit_action');
+  assert.strictEqual(clickRefusal('Submit'), 'commit_action');
+  assert.strictEqual(clickRefusal('Submit payment', player), 'commit_action');
+  assert.strictEqual(clickRefusal('Delete', player), 'commit_action');
+  assert.strictEqual(clickRefusal('Submit exam registration', player), 'commit_action');
+});

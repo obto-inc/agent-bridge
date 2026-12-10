@@ -680,7 +680,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       } catch (_) { probes = []; }
       if (!probes.length) return fail('frame_unchecked', 'That point is inside an embedded frame from ' + (fsite || 'another site') + ' that the agent could not reach. Use read to see the frame text, then click by the button\'s visible text.');
       for (const pr of probes) {
-        const refusedF = G.clickRefusal(pr.text);
+        const refusedF = G.clickRefusal(pr.text, tab && tab.url);
         if (refusedF) return fail(refusedF, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
       }
       if (probes.length > 1) return fail('frame_unchecked', 'Several embedded frames sit at that point. Take a new screenshot and aim again.');
@@ -688,7 +688,7 @@ const doAction = async (action, args, grants, timeoutMs) => {
       frameTarget = probes[0].frameId;
     }
     if (action === 'click') {
-      const refused = G.clickRefusal(found.info.text);
+      const refused = G.clickRefusal(found.info.text, tab && tab.url);
       if (refused) return fail(refused, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
     } else {
       const refused = G.fieldRefusal(found.info);

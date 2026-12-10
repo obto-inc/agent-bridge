@@ -312,7 +312,7 @@ const createBrowserDriver = (opts) => {
         if (why === 'no_field_at_point') return fail('no_field_at_point', 'There is no text field at that point. Take a screenshot and aim at the field.');
         return fail('target_not_found', 'Nothing is drawn at that point. Take a new screenshot.');
       }
-      const refused = action === 'click' ? clickRefusal(found.info.text) : fieldRefusal(found.info);
+      const refused = action === 'click' ? clickRefusal(found.info.text, page.url()) : fieldRefusal(found.info);
       if (refused) {
         return fail(refused, action === 'click'
           ? 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.'
@@ -330,7 +330,7 @@ const createBrowserDriver = (opts) => {
       const el = await resolveTarget(page, args.target, 'click');
       if (!el) return fail('target_not_found', 'Nothing matches "' + String(args.target || '').slice(0, 80) + '". Use read for refs.');
       const info = await el.evaluate(elementInfo);
-      const refused = clickRefusal(info.text);
+      const refused = clickRefusal(info.text, page.url());
       if (refused) return fail(refused, 'Sending, posting, submitting, buying, paying, accepting or deleting needs a click from the user. Prepare it, then ask the user to press it.');
       await el.click({ timeout: Math.min(timeoutMs, 10000) });
       try { await page.waitForLoadState('domcontentloaded', { timeout: 3000 }); } catch (_) {}

@@ -143,9 +143,27 @@ const COMMIT_WORDS = new RegExp('\\b(' + [
   'send', 'send (now|message|email|reply|invite|invitation|request)', 'post', 'post (now|comment|reply)', 'publish', 'reply',
   'reply all', 'submit', 'connect', 'invite', 'tweet', 'repost', 'retweet', 'share now', 'delete', 'confirm', 'accept',
 ].join('|') + ')\\b', 'i');
-const clickRefusal = (text) => (COMMIT_WORDS.test(normalizeGuardText(text)) ? 'commit_action' : null);
+// Divy 2026-12-09: inside a course player the agent may press a quiz's own Submit /
+// Check answer button (knowledge checks send nothing for the user). Only on a course
+// player page, and only when the button says nothing but that.
+const COURSE_PLAYERS = [
+  { host: /^learning\.servicenow\.com$/i, path: /\/pages\/learning-course\b/i },
+];
+const QUIZ_BUTTON = /^(submit|submit (answer|answers|quiz)|check|check (my )?(answer|answers))$/i;
+const isCoursePlayer = (pageUrl) => {
+  let u;
+  try { u = new URL(String(pageUrl || '')); } catch (_) { return false; }
+  if (u.protocol !== 'https:') return false;
+  return COURSE_PLAYERS.some((c) => c.host.test(u.hostname) && c.path.test(u.pathname + u.search));
+};
+const clickRefusal = (text, pageUrl) => {
+  const t = normalizeGuardText(text);
+  if (!COMMIT_WORDS.test(t)) return null;
+  if (pageUrl && QUIZ_BUTTON.test(t) && isCoursePlayer(pageUrl)) return null;
+  return 'commit_action';
+};
 
-const ObtoGuards = { siteOf, siteFromInput, isPrivateHost, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal, SHARED_SUFFIXES, SITE_FAMILIES, BLOCKED_HOSTS };
+const ObtoGuards = { siteOf, siteFromInput, isPrivateHost, hasGrant, familySites, redactUrl, fieldRefusal, clickRefusal, isCoursePlayer, SHARED_SUFFIXES, SITE_FAMILIES, BLOCKED_HOSTS };
 // B1-6: the same file runs in the OBTO Chrome extension (importScripts), where
 // there is no `module`. extension/lib/ holds a byte-identical copy.
 if (typeof module !== 'undefined' && module.exports) module.exports = ObtoGuards;
