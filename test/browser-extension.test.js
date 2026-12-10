@@ -50,11 +50,12 @@ test('extension copies of the guards and page files match src', () => {
   }
 });
 
-test('extension manifest: pinned id, no cookie / history / debugger permissions', () => {
+// debugger: allowed since 2026-12-10 (Divy's decision) for screenshots of a hidden agent window.
+test('extension manifest: pinned id, no cookie / history permissions', () => {
   const m = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
   assert.strictEqual(m.manifest_version, 3);
   assert.ok(m.key && m.key.length > 300);
-  for (const p of ['cookies', 'history', 'debugger', 'webRequest', 'downloads', 'management', 'proxy']) assert.ok(m.permissions.indexOf(p) === -1, p);
+  for (const p of ['cookies', 'history', 'webRequest', 'downloads', 'management', 'proxy']) assert.ok(m.permissions.indexOf(p) === -1, p);
   const crypto = require('crypto');
   const h = crypto.createHash('sha256').update(Buffer.from(m.key, 'base64')).digest('hex').slice(0, 32);
   const id = [...h].map((x) => String.fromCharCode(97 + parseInt(x, 16))).join('');

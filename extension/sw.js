@@ -328,6 +328,21 @@ const pageSig = async (tabId, grants) => {
   return r.filter((f) => f && (f.frameId === 0 || G.hasGrant(grants, G.siteOf(String(f.result || '').split('|')[0]), 'read')))
     .map((f) => f.frameId + ':' + f.result).sort().join('\n');
 };
+// Screenshot through the Chrome debugger protocol: works while macOS is not drawing the
+// agent window (covered, other desktop). Divy approved the debugger permission 2026-12-10.
+// Attached only for captures, detached 20 s after the last one, so Chrome's "started
+// debugging" bar does not stay up.
+const cdpDetach = {};
+const cdpShot = async (tabId) => {
+  const target = { tabId };
+  try { await chrome.debugger.attach(target, '1.3'); } catch (e) {
+    if (!/already attached/i.test(String(e && e.message))) throw e;
+  }
+  clearTimeout(cdpDetach[tabId]);
+  cdpDetach[tabId] = setTimeout(() => { chrome.debugger.detach(target).catch(() => {}); }, 20000);
+  const r = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 40, fromSurface: true });
+  return r && r.data ? 'data:image/jpeg;base64,' + r.data : null;
+};
 const takeShot = async (t, tab) => {
   await intoAgentWindow(t.tabId);
   await within(chrome.tabs.update(t.tabId, { active: true }), 3000, null);
@@ -342,6 +357,12 @@ const takeShot = async (t, tab) => {
   // disturbs no one (Chrome already in front, or the user idle 45 s); otherwise say so.
   const hiddenNow = async () => (await within(inPage(t.tabId, () => document.visibilityState).catch(() => null), 2000, null)) === 'hidden';
   if (await hiddenNow()) {
+    // Hidden window: the debugger capture draws a fresh frame without raising anything.
+    let cdpUrl = null;
+    try { cdpUrl = await within(cdpShot(t.tabId), 8000, null); } catch (_) { cdpUrl = null; }
+    if (cdpUrl) dataUrl = cdpUrl;
+  }
+  if (!dataUrl && await hiddenNow()) {
     try {
       const last = await chrome.windows.getLastFocused();
       let away = false;
@@ -359,7 +380,7 @@ const takeShot = async (t, tab) => {
       throw err;
     }
   }
-  try {
+  if (!dataUrl) try {
     // A window Chrome is not drawing (another macOS Space, fully covered) never answers
     // the capture; fail in 6 s instead of the 30 s command timeout.
     dataUrl = await within(chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 40 }), 3000, null);

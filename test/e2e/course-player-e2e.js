@@ -114,6 +114,8 @@ const step = async (name, fn) => {
   const link = createExtLink({ socketPath: sock }); await link.start();
   const ctx = await chromium.launchPersistentContext(profile, {
     headless: false, viewport: null, executablePath: process.env.CHROME || undefined,
+    // Real Chrome hides covered / minimized windows; Playwright turns that off by default.
+    ignoreDefaultArgs: ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'],
     args: ['--disable-extensions-except=' + R + '/extension', '--load-extension=' + R + '/extension', '--window-size=1280,900', '--autoplay-policy=document-user-activation-required'],
   });
   let exitCode = 0;
@@ -205,6 +207,19 @@ const step = async (name, fn) => {
       const t = Date.now();
       while (Date.now() - t < 4000 && !(await events()).includes('live:video:playing')) await agent.waitForTimeout(200);
       assert.ok((await events()).includes('live:video:playing'), 'events: ' + (await events()).join(','));
+    });
+
+    await step('hidden (minimized) agent window still gives a fresh screenshot', async () => {
+      const cdp = await ctx.newCDPSession(agent);
+      const { windowId } = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+      await agent.waitForTimeout(800);
+      const vis = await agent.evaluate(() => document.visibilityState);
+      const s = await run('screenshot', {});
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      if (vis !== 'hidden') { console.log('SKIP (Chrome for Testing did not hide the minimized window; checked live instead)'); return; }
+      assert.ok(s.ok, JSON.stringify(s).slice(0, 300));
+      assert.ok(s.result && s.result.jpegBase64 && s.result.jpegBase64.length > 1000, 'image returned');
     });
 
     await step('covered agent window: screenshot answers in under 20 s, never extension_timeout', async () => {
