@@ -343,6 +343,22 @@ const cdpShot = async (tabId) => {
   const r = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 40, fromSurface: true });
   return r && r.data ? 'data:image/jpeg;base64,' + r.data : null;
 };
+// A real (trusted) mouse click through the debugger at viewport CSS pixels. Unlike a
+// script click it carries user activation, so a video player may start playback with
+// sound, and Chrome does not pause that video when the agent window is hidden.
+const cdpClick = async (tabId, x, y) => {
+  const target = { tabId };
+  try { await chrome.debugger.attach(target, '1.3'); } catch (e) {
+    if (!/already attached/i.test(String(e && e.message))) throw e;
+  }
+  clearTimeout(cdpDetach[tabId]);
+  cdpDetach[tabId] = setTimeout(() => { chrome.debugger.detach(target).catch(() => {}); }, 20000);
+  const base = { x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 };
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', Object.assign({ type: 'mouseMoved' }, base, { button: 'none', clickCount: 0 }));
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', Object.assign({ type: 'mousePressed', buttons: 1 }, base));
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', Object.assign({ type: 'mouseReleased', buttons: 0 }, base));
+  return true;
+};
 const takeShot = async (t, tab) => {
   await intoAgentWindow(t.tabId);
   await within(chrome.tabs.update(t.tabId, { active: true }), 3000, null);
@@ -824,7 +840,13 @@ const doAction = async (action, args, grants, timeoutMs) => {
     try {
       await hookAll(t.tabId);
       try {
-        r = frameTarget !== null
+        // x/y click: a trusted debugger click at the same point (falls back to the script click).
+        let trusted = false;
+        if (hasPoint && action === 'click') {
+          const sc = Number(((await getState()).shots || {})[t.key]) || 1;
+          try { trusted = await within(cdpClick(t.tabId, Number(args.x) * sc, Number(args.y) * sc), 5000, false); } catch (_) { trusted = false; }
+        }
+        r = trusted ? { ok: true } : frameTarget !== null
           ? await inFrame(t.tabId, frameTarget, P.actOnTarget, [marker, action, text])
           : await inPage(t.tabId, P.actOnTarget, [marker, action, text]);
       } catch (e) {

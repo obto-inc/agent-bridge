@@ -61,7 +61,7 @@ const PLAYER = `<!doctype html><html><body style="margin:0;background:#111;color
 <script>
   const who = new URLSearchParams(location.search).get('who') || 'unnamed';
   const v = document.getElementById('v');
-  v.addEventListener('playing', () => top.postMessage({ who, ev: 'video:playing' }, '*'));
+  v.addEventListener('playing', () => top.postMessage({ who, ev: 'video:playing' + (v.muted ? ':muted' : ':sound') }, '*'));
   document.getElementById('play').onclick = () => { v.play().catch(() => {}); };
 </script></body></html>`;
 const WAV = (() => {
@@ -205,8 +205,10 @@ const step = async (name, fn) => {
       const r = await run('click', await vpoint());
       assert.ok(r.ok, JSON.stringify(r).slice(0, 300));
       const t = Date.now();
-      while (Date.now() - t < 4000 && !(await events()).includes('live:video:playing')) await agent.waitForTimeout(200);
-      assert.ok((await events()).includes('live:video:playing'), 'events: ' + (await events()).join(','));
+      while (Date.now() - t < 4000 && !(await events()).some((e) => e.startsWith('live:video:playing'))) await agent.waitForTimeout(200);
+      // With sound = the click carried user activation (trusted click). A muted start would be
+      // paused by Chrome as soon as the agent window is hidden.
+      assert.ok((await events()).includes('live:video:playing:sound'), 'events: ' + (await events()).join(','));
     });
 
     await step('hidden (minimized) agent window still gives a fresh screenshot', async () => {
