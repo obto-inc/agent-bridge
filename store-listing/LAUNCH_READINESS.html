@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OBTO Agent Chrome Extension 1.0.2 — Launch Readiness</title>
+<style>
+  :root {
+    --bg: #0b0a10; --card: #14121f; --border: #28233d; --text: #f3f1fa; --muted: #a69ec2;
+    --purple: #9333ea; --purple-soft: rgba(168,85,247,.16); --green: #22c55e; --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 32px 20px 64px; }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  h1 { font-size: 28px; margin: 0 0 8px; letter-spacing: -.02em; }
+  h2 { font-size: 18px; margin: 28px 0 12px; color: #e9d5ff; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  .hero { background: linear-gradient(135deg, rgba(147,51,234,.22), rgba(20,18,31,.96)); border: 1px solid rgba(192,132,252,.4); border-radius: 16px; padding: 24px 26px; margin-bottom: 24px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .pill { font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px; background: var(--purple-soft); border: 1px solid rgba(192,132,252,.4); color: #f5f3ff; }
+  .pill.ok { background: rgba(34,197,94,.15); border-color: rgba(34,197,94,.45); color: #bbf7d0; }
+  .pill.wait { background: rgba(245,158,11,.16); border-color: rgba(245,158,11,.45); color: #fde68a; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 8px; font-size: 15px; color: #fff; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 13.5px; vertical-align: top; }
+  th { color: #d8b4fe; font-weight: 600; background: rgba(147,51,234,.1); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: rgba(255,255,255,.07); padding: 2px 6px; border-radius: 5px; color: #e9d5ff; }
+  .copy-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #0e0c18; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+  .copy-row code { background: transparent; padding: 0; word-break: break-all; }
+  button.copy { flex: 0 0 auto; background: var(--purple); color: #fff; border: 0; border-radius: 7px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  button.copy:hover { background: #7e22ce; }
+  .badge-done { color: #86efac; font-weight: 600; }
+  .badge-divy { color: #fcd34d; font-weight: 600; }
+  ul { margin: 6px 0 0 18px; padding: 0; color: var(--muted); }
+  li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>OBTO Agent Chrome Extension 1.0.2 — Ready for Store Submit</h1>
+    <p>Hardened for multi-user scale, anti-tampering security, visual agent control (purple OBTO cursor + light purple tab glow), cross-platform install (macOS, Linux, Windows), and verified live end-to-end through DevZone.</p>
+    <div class="pills">
+      <span class="pill ok">93 / 93 Unit, Security &amp; Scale Tests Pass</span>
+      <span class="pill ok">Real Chromium E2E Green (18 audit rows)</span>
+      <span class="pill ok">Live No-App DevZone Outlook Witness Pass</span>
+      <span class="pill ok">Packed: dist/obto-agent-1.0.2.zip (53 KB, no key)</span>
+      <span class="pill ok">Repo main: 666d8bb (pushed)</span>
+      <span class="pill wait">2 Divy Actions Left to Submit</span>
+    </div>
+  </div>
+
+  <h2>1. What Is Left for Divy Before Clicking Submit</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Item</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Store Reviewer Model Key</strong></td>
+          <td><span class="badge-divy">Divy decides</span></td>
+          <td>Choose: (a) comped reviewer workspace with an OpenRouter key (update <code>store-listing/TEST_INSTRUCTIONS.txt</code> if using a dedicated test login), or (b) platform key for all free workspaces.</td>
+        </tr>
+        <tr>
+          <td><strong>2. Upload 1.0.2 &amp; Submit (Private)</strong></td>
+          <td><span class="badge-divy">Divy clicks</span></td>
+          <td>Upload <code>dist/obto-agent-1.0.2.zip</code> in the Chrome Web Store draft, complete Search Console verification for <code>obto.co</code>, and click <strong>Submit (Private)</strong>.</td>
+        </tr>
+        <tr>
+          <td><strong>3. Publish npm beta.42 (recommended before store testers)</strong></td>
+          <td><span class="badge-divy">Optional / before testers</span></td>
+          <td>Bump <code>package.json</code> to <code>0.1.0-beta.42</code> and run <code>npm publish</code> so external testers &amp; reviewers get the multi-profile fix, security guards, Windows support, and Store CLI link via <code>npm i -g @obtoai/agent-bridge</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="copy-row">
+      <code>/Users/divyanshverma/WebstormProjects/obto-inc-agent-bridge/dist/obto-agent-1.0.2.zip</code>
+      <button class="copy" onclick="copyText(this, '/Users/divyanshverma/WebstormProjects/obto-inc-agent-bridge/dist/obto-agent-1.0.2.zip')">Copy zip path</button>
+    </div>
+    <div class="copy-row">
+      <code>https://chromewebstore.google.com/detail/obto-agent/egjaomfcjndkpcapekhnccbhaiiipcbi</code>
+      <button class="copy" onclick="copyText(this, 'https://chromewebstore.google.com/detail/obto-agent/egjaomfcjndkpcapekhnccbhaiiipcbi')">Copy store URL</button>
+    </div>
+  </div>
+
+  <h2>2. Security &amp; Multi-User Liability Hardening Completed</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Server-Side Multi-User &amp; Scale (OBTO MCP)</h3>
+      <ul>
+        <li><strong>BridgeBroker</strong> (<code>ob-agent-bridge/core</code>): Replaced per-command AMQP channel &amp; queue creation with a <strong>single shared per-pod reply channel + queue</strong> (O(1) AMQP resources under thousands of concurrent users), validating both <code>accountId</code> routing key and target <code>agentId</code>.</li>
+        <li><strong>streamSubscribe</strong> (<code>ob-agent-bridge/core</code>): Pinned per-machine bearer tokens to their own <code>agentId</code> (403 <code>agentId_mismatch</code> on hijack attempt) and blocked browser-cookie sessions from claiming a daemon <code>agentId</code> or binding <code>browser.cmd</code>.</li>
+        <li><strong>AgentBrowserTools</strong> (<code>obto-ai/core</code>): Fixed multi-pod <code>runId</code> skew on resume by always comparing Mongo <code>agent_browser_actions</code> against pod-local memory (newest wins).</li>
+        <li><strong>AppLLM</strong> (<code>obto-ai/core</code>): Kept <code>browser</code> &amp; <code>browser_allow_site</code> bound on <strong>no-app (scaffold/fresh workspace)</strong> and <strong>lean Video</strong> turns — critical so new users and the Store reviewer can run browser prompts immediately.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Local Machine Anti-Tampering &amp; Guards</h3>
+      <ul>
+        <li><strong>SSRF &amp; Cloud Metadata Block</strong>: <code>siteOf</code> unconditionally refuses cloud metadata endpoints (<code>169.254.169.254</code>, <code>metadata.google.internal</code>, <code>100.100.100.200</code>, <code>fd00:ec2::254</code>), embedded-credential URLs, and non-http(s) schemes.</li>
+        <li><strong>Private LAN Protection</strong>: Remote DevZone approval cards cannot grant <code>localhost</code> or private LAN IPs (<code>10.x</code>, <code>172.16-31.x</code>, <code>192.168.x</code>, <code>169.254.x</code>, <code>*.local</code>); only explicit local CLI grants can.</li>
+        <li><strong>Prototype &amp; Spoof Defense</strong>: <code>hasOwnProperty</code> grant checks, <code>Object.create(null)</code> grant maps, cross-profile response-spoofing refusal, TOCTOU site re-verification right before click/type.</li>
+        <li><strong>Hardened Click &amp; Field Guards</strong>: Normalizes zero-width Unicode tricks and hyphens; inspects <code>title</code> attributes on icon-only buttons; expands commit verbs and secret/API-key/seed-phrase/bank/ID field refusal.</li>
+        <li><strong>DoS &amp; Memory Bounds</strong>: Sliding 60s rate limit (60/min), in-flight queue cap (20), 5-min future expiry cap, bounded <code>_seen</code> (500), <code>stoppedRuns</code> (200), <code>runClient</code> (50), and <code>MAX_CLIENTS</code> (16).</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>3. Reliability, UX &amp; Cross-Platform Improvements</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Purple OBTO Cursor &amp; Tab Illumination</h3>
+      <ul>
+        <li>Light purple breathing glow border + translucent <code>OBTO agent</code> status pill around every agent-controlled tab.</li>
+        <li>Distinct purple <strong>OBTO</strong> vector cursor glides smoothly on open, read, find, scroll, click, and type (with purple click ripple).</li>
+        <li>100% DOM/SVG (zero <code>innerHTML</code>) — passes strict <strong>Trusted Types CSP</strong> on Outlook, Google, and LinkedIn.</li>
+        <li>Clears immediately on Stop, Turn Off, or dragging a tab out of the OBTO agent group.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Stability, Retina &amp; Windows</h3>
+      <ul>
+        <li><strong>Connect Churn Eliminated</strong>: Fixed the 3s multi-profile kick loop (was 264k lines / 87 MB in <code>daemon.log</code>). Multiple Chrome profiles now stay connected simultaneously with focus-aware &amp; Share-this-tab routing.</li>
+        <li><strong>Retina Screenshots Fixed</strong>: <code>OffscreenCanvas</code> downscales 2x Retina captures cleanly under 150 KB (verified at 60 KB in Chromium E2E).</li>
+        <li><strong>Windows + Store CLI</strong>: Added Windows HKCU registry + named-pipe support and updated <code>obto-bridge browser extension install</code> to print the Chrome Web Store URL (<code>--dev</code> for unpacked).</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>4. Verification &amp; Live Witness Evidence</h2>
+  <table>
+    <thead><tr><th>Check</th><th>Result</th><th>Details</th></tr></thead>
+    <tbody>
+      <tr><td>Unit, Security &amp; Scale Suite</td><td><span class="badge-done">PASS (93 / 93)</span></td><td><code>npm test</code> — covers SSRF, LAN refusal, proto pollution, Unicode/icon guard bypasses, cross-profile spoof, rate/queue caps, 1,000-cmd dedupe &amp; 200-cmd scale stress, Trusted Types, Windows/macOS/Linux CLI.</td></tr>
+      <tr><td>Real Chromium E2E</td><td><span class="badge-done">PASS (18 audit rows)</span></td><td><code>test/e2e/extension-e2e.js</code> — verified consent gate, HN open/read, purple overlay mount &amp; Stop cleanup, password &amp; commit-click refusal, Retina screenshot (60,568 B), offsite redirect blanking.</td></tr>
+      <tr><td>Live DevZone Chat Witness</td><td><span class="badge-done">PASS (Outlook live)</span></td><td>Real no-app DevZone turn (<code>dz_b1_witness_noapp_live_20261207</code>) via OBTO MCP opened <code>outlook.office.com</code> &rarr; redirected to <code>outlook.cloud.microsoft</code>, read top 3 email subjects, logged 3 rows in Mongo <code>agent_browser_actions</code> and local <code>browser-audit.jsonl</code>.</td></tr>
+      <tr><td>OBTO Server Review &amp; Integrity</td><td><span class="badge-done">PASS (0 errors)</span></td><td><code>obto_review_change</code> passed for <code>BridgeBroker</code>, <code>streamSubscribe</code>, <code>AgentBrowserTools</code>, <code>AppLLM</code>; <code>obto_xe_integrity</code> confirmed hot-reload with <code>failed: []</code>.</td></tr>
+      <tr><td>Local Daemon Health</td><td><span class="badge-done">HEALTHY</span></td><td><code>com.obto.agent-bridge</code> running hardened code, SSE stream 200 OK, zero reconnect churn.</td></tr>
+      <tr><td>Store Zip Package</td><td><span class="badge-done">READY</span></td><td><code>dist/obto-agent-1.0.2.zip</code> (15 files, 53 KB, no <code>key</code>, byte-identical <code>lib/</code>, zero eval/remote scripts).</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5. Commits Pushed to <code>origin/main</code></h2>
+  <table>
+    <thead><tr><th>Commit</th><th>Summary</th></tr></thead>
+    <tbody>
+      <tr><td><code>5d45303</code></td><td>Fix multi-profile connect churn, add OBTO purple cursor &amp; glow, downscale Retina screenshots</td></tr>
+      <tr><td><code>c0c3406</code></td><td>Harden browser guards, block cloud metadata &amp; remote LAN grants, add channel rate/queue limits</td></tr>
+      <tr><td><code>a5ea5b5</code></td><td>Add Windows native host support and Chrome Web Store install link in CLI</td></tr>
+      <tr><td><code>9b7d489</code></td><td>Add extensive security, scale, CLI, and overlay E2E tests (93/93 unit + Chromium E2E)</td></tr>
+      <tr><td><code>666d8bb</code></td><td>Bump OBTO agent Chrome extension to 1.0.2</td></tr>
+    </tbody>
+  </table>
+</div>
+<script>
+function copyText(btn, text) {
+  navigator.clipboard.writeText(text).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = prev; }, 1500);
+  });
+}
+</script>
+</body>
+</html>
