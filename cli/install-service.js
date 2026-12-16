@@ -12,8 +12,9 @@ const { loadConfig, CONFIG_PATH } = require('../src/config');
 const main = () => {
   const kind = svc.platformKind();
   if (!kind) {
+    const startCmd = svc.isEphemeralInstall() ? 'npx @obtoai/agent-bridge start' : 'obto-bridge start';
     console.error('error: install-service supports macOS (launchd) and Linux (systemd --user) only.');
-    console.error('  On ' + process.platform + ' run `obto-bridge start` under your own supervisor (pm2, NSSM, Task Scheduler).');
+    console.error('  On ' + process.platform + ' run `' + startCmd + '` (or run it under pm2, NSSM, or Task Scheduler).');
     process.exit(1);
   }
 

@@ -38,6 +38,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { formatNextSteps } = require('../src/service');
 const crypto = require('crypto');
 const readline = require('readline');
 const { agentIdHeader } = require('../src/config');
@@ -302,8 +303,7 @@ const saveLinked = async (d, ctx, existing, fix, extra) => {
   }
 
   console.log('');
-  console.log('Next:  obto-bridge install-service     # run the daemon in the background, start at login');
-  console.log('  or:  obto-bridge start               # foreground');
+  formatNextSteps().forEach((line) => console.log(line));
 };
 
 // ─── Path 1: --link <code> (non-interactive) ──────────────────────────────
@@ -659,7 +659,7 @@ const main = async () => {
     console.warn('  ⚠ could not reach the server: ' + (err && err.message ? err.message : err));
     console.warn('    Config is saved; run `obto-bridge whoami` once you have a network.');
     console.log('');
-    console.log('Next:  obto-bridge install-service   (or `obto-bridge start` for foreground)');
+    formatNextSteps().forEach((line) => console.log(line));
     return;
   }
 
@@ -672,7 +672,7 @@ const main = async () => {
     // sign-in form (unauthenticated) or the threads UI (authenticated).
     const signInUrl = baseUrl.replace(/\/$/, '') + '/api/view';
     console.log('Sign in at ' + signInUrl + ' as ' + a.basicAuthUser + (registeredPassword ? ' (password above)' : '') + '.');
-    console.log('Run:    obto-bridge install-service   (or `obto-bridge start` for foreground)');
+    formatNextSteps().forEach((line) => console.log(line));
     return;
   }
 

@@ -242,8 +242,39 @@ const pidAlive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; }
 };
 
+// Next-step hints printed after `init` / `login`. Adapts to Windows (no
+// launchd/systemd) and `npx` (where bare `obto-bridge` is not on PATH).
+const formatNextSteps = (opts) => {
+  const o = opts || {};
+  const plat = o.platform || process.platform;
+  const ephemeral = o.ephemeral === undefined ? isEphemeralInstall() : !!o.ephemeral;
+  const hasService = plat === 'darwin' || plat === 'linux';
+  if (!hasService) {
+    if (ephemeral) {
+      return [
+        'Next:  npx @obtoai/agent-bridge start   # run the daemon now (keep this window open)',
+        '  or:  npm install -g @obtoai/agent-bridge   # then open a new terminal and run `obto-bridge start`',
+      ];
+    }
+    return [
+      'Next:  obto-bridge start                # run the daemon (keep this window open)',
+      'Note:  if `obto-bridge` is not recognized, open a new terminal or run: npx @obtoai/agent-bridge start',
+    ];
+  }
+  if (ephemeral) {
+    return [
+      'Next:  npm install -g @obtoai/agent-bridge && obto-bridge install-service   # background service, starts at login',
+      '  or:  npx @obtoai/agent-bridge start                                       # foreground',
+    ];
+  }
+  return [
+    'Next:  obto-bridge install-service     # run the daemon in the background, start at login',
+    '  or:  obto-bridge start               # foreground',
+  ];
+};
+
 module.exports = {
   LABEL, UNIT, BIN_PATH, LOG_PATH, STATUS_PATH, PLIST_PATH, UNIT_PATH,
-  platformKind, isEphemeralInstall, rotateLogIfLarge,
+  platformKind, isEphemeralInstall, rotateLogIfLarge, formatNextSteps,
   install, uninstall, state, readDaemonStatus, pidAlive, execFileSync,
 };
