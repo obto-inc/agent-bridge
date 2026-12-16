@@ -76,27 +76,14 @@ const writeHealth = (patch) => {
 // fix, record it for `obto-bridge status`, and exit. Under the service unit
 // (OBTO_BRIDGE_SERVICE=1) exit 0 so launchd/systemd do NOT restart us;
 // foreground exits 78 (EX_CONFIG).
-const fixFor = (status) => {
-  if (status === 402) {
-    return 'HTTP 402 payment required: this bridge account has no active plan.\n' +
-      'Linked to an OBTO login? Check your tenant plan at https://app.obto.co (account home).\n' +
-      'Bridge-only account? Subscribe at https://agent-bridge.obto.co/api/bridge/billing\n' +
-      'then run: obto-bridge install-service   (or obto-bridge start)';
-  }
-  if (status === 403) {
-    return 'HTTP 403: this bridge account is suspended. Email support@obto.co.';
-  }
-  return 'HTTP 401: the API token was rejected (revoked by "Disable Bridge", rotated, or another\n' +
-    'machine re-linked with a new code). Issue a fresh code: https://app.obto.co → account home →\n' +
-    'Agent Bridge → "Add another machine", then run:\n' +
-    '  obto-bridge init --link <LNK-…>   &&   obto-bridge install-service';
-};
+const { formatFatalFix } = require('./service');
+const fixFor = (status, body) => formatFatalFix(status, body);
 let fatalHandled = false;
 const fatalAuth = (status, where, body) => {
   if (fatalHandled) return;
   fatalHandled = true;
   stopped = true;
-  const fix = fixFor(status);
+  const fix = fixFor(status, body);
   log('error', 'daemon stopped: bridge refused the token', { status, where, body: body || '', fix });
   writeHealth({ stream: 'fatal', fatalStatus: status, fatalAt: new Date().toISOString(), fatalWhere: where, fix });
   try { stream && stream.stop(); } catch (_) {}

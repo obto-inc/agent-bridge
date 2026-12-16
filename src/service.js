@@ -273,8 +273,36 @@ const formatNextSteps = (opts) => {
   ];
 };
 
+// Human-readable recovery hint for fatal 401/402/403 daemon exits.
+const formatFatalFix = (status, body, opts) => {
+  const o = opts || {};
+  const plat = o.platform || process.platform;
+  const hasService = plat === 'darwin' || plat === 'linux';
+  const runCmd = hasService ? 'obto-bridge install-service   (or obto-bridge start)' : 'obto-bridge start';
+  let parsed = null;
+  try { parsed = typeof body === 'string' && body.trim() ? JSON.parse(body) : (body && typeof body === 'object' ? body : null); } catch (_) {}
+  if (status === 402) {
+    if (parsed && parsed.error === 'machine_limit_reached') {
+      return 'HTTP 402 machine limit reached: ' + (parsed.message || 'your plan already has the maximum connected machines online.') + '\n' +
+        'Stop another connected machine or upgrade at https://agent-bridge.obto.co/api/bridge/billing\n' +
+        'then run: ' + runCmd;
+    }
+    return 'HTTP 402 payment required: this bridge account has no active plan.\n' +
+      'Linked to an OBTO login? Check your tenant plan at https://app.obto.co (account home).\n' +
+      'Bridge-only account? Subscribe at https://agent-bridge.obto.co/api/bridge/billing\n' +
+      'then run: ' + runCmd;
+  }
+  if (status === 403) {
+    return 'HTTP 403: this bridge account is suspended. Email support@obto.co.';
+  }
+  return 'HTTP 401: the API token was rejected (revoked by "Disable Bridge", rotated, or another\n' +
+    'machine re-linked with a new code). Issue a fresh code: https://app.obto.co → account home →\n' +
+    'Agent Bridge → "Add another machine", then run:\n' +
+    '  obto-bridge init --link <LNK-…>   &&   ' + (hasService ? 'obto-bridge install-service' : 'obto-bridge start');
+};
+
 module.exports = {
   LABEL, UNIT, BIN_PATH, LOG_PATH, STATUS_PATH, PLIST_PATH, UNIT_PATH,
-  platformKind, isEphemeralInstall, rotateLogIfLarge, formatNextSteps,
+  platformKind, isEphemeralInstall, rotateLogIfLarge, formatNextSteps, formatFatalFix,
   install, uninstall, state, readDaemonStatus, pidAlive, execFileSync,
 };
