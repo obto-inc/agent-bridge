@@ -19,6 +19,7 @@
 
 const SEEN_MAX = 500;
 const { DRIVER_ACTIONS } = require('./browser-driver');
+const { ACTION: HANDOFF_ACTION } = require('./handoff');
 
 const ACTIONS = new Set(['ping', 'echo'].concat(DRIVER_ACTIONS));
 const ARGS_MAX_CHARS = 8000;
@@ -26,7 +27,7 @@ const MAX_FUTURE_EXPIRY_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_PER_MINUTE = 60;
 const DEFAULT_MAX_INFLIGHT = 20;
 
-const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver, maxPerMinute, maxInFlight }) => {
+const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver, onHandoff, maxPerMinute, maxInFlight }) => {
   const seen = new Map(); // cmdId -> handledAt, oldest first
   const rateLimit = Number.isFinite(maxPerMinute) ? maxPerMinute : DEFAULT_MAX_PER_MINUTE;
   const inflightCap = Number.isFinite(maxInFlight) ? maxInFlight : DEFAULT_MAX_INFLIGHT;
@@ -87,11 +88,19 @@ const createBrowserChannel = ({ getConfig, postResult, log, version, getDriver, 
       return body;
     };
 
-    if (!cfg.browser) return reply(false, { error: 'browser_disabled', message: 'Browser control is off on this machine (obto-bridge browser enable).' });
+    // A ticket handoff uses this channel but not the browser: it has its own switch.
+    const isHandoff = cmd.action === HANDOFF_ACTION;
+    if (isHandoff && !(cfg.handoff && cfg.handoff.enabled === true && onHandoff)) return reply(false, { error: 'handoff_disabled' });
+    if (!isHandoff && !cfg.browser) return reply(false, { error: 'browser_disabled', message: 'Browser control is off on this machine (obto-bridge browser enable).' });
     if (String(cmd.agentId || '') !== String(cfg.agentId || '')) return reply(false, { error: 'wrong_machine' });
     const exp = Date.parse(cmd.expiresAt || '');
     if (!Number.isFinite(exp) || exp < Date.now()) return reply(false, { error: 'expired' });
     if (exp > Date.now() + MAX_FUTURE_EXPIRY_MS) return reply(false, { error: 'expires_too_far' });
+    if (isHandoff) {
+      let r;
+      try { r = onHandoff(cmd.args); } catch (e) { r = { ok: false, error: 'handoff_failed', message: String(e && e.message).slice(0, 300) }; }
+      return reply(r.ok, r.ok ? { result: r.result } : { error: r.error, message: r.message || null });
+    }
     const action = String(cmd.action || '');
     if (!ACTIONS.has(action)) return reply(false, { error: 'not_implemented', message: 'Action "' + action.slice(0, 40) + '" is not available on this machine yet.' });
 

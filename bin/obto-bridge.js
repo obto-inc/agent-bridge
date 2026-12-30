@@ -12,6 +12,8 @@ const subcommands = {
   'install-service':   '../cli/install-service',
   'uninstall-service': '../cli/uninstall-service',
   browser:             '../cli/browser',
+  wait:                '../cli/wait',
+  'antigravity-listen': '../cli/antigravity-listen',
 };
 
 const usage = () => {
@@ -27,6 +29,8 @@ const usage = () => {
   console.error('  uninstall-service     Stop the background daemon and remove the unit.');
   console.error('  start                 Run the daemon (foreground).');
   console.error('  browser enable|disable|status|allow|deny|grants  Let the OBTO agent drive an OBTO Chrome window here (off by default; per-site grants).');
+  console.error('  wait <WT-key> --as claude|antigravity  Block until that ticket is handed to this agent, print it, exit.');
+  console.error('  antigravity-listen    Run by the Antigravity sidecar: passes ticket handoffs into its conversation.');
   console.error('  status                Daemon health (connected / reconnecting / stopped) + bindings. --json');
   console.error('  whoami         Verify config and show your account info from the server.');
   console.error('  rotate-token   Rotate your API token; old token is invalidated, config is updated.');

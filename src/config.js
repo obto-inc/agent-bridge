@@ -58,6 +58,9 @@ const loadConfig = () => {
     // show history before the first reply. Anything else → 'metadata'.
     // DZ-B1 B1-3 — browser control is off unless `obto-bridge browser enable` set it.
     browser: (process.env.BRIDGE_BROWSER === '1') || file.browser === true,
+    // WT ticket handoffs between agents (handoff.js), off by default:
+    // { enabled, claudeReviewer: "/abs/claude-review-wt.sh", worktreeRoots: [...], allowTests }
+    handoff: file.handoff && typeof file.handoff === 'object' ? file.handoff : {},
     // DZ-B1 B1-4 — per-site grants: { "<site>": "read" | "act" } (obto-bridge browser allow).
     browserGrants: file.browserGrants && typeof file.browserGrants === 'object' ? file.browserGrants : {},
     // DZ-B1 B1-5 — site grants approved on a DevZone card are accepted unless turned off here.

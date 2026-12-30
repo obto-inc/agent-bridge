@@ -20,7 +20,8 @@ const { postAgentActivity, claimThread, postExternalSync, postBrowserResult } = 
 const { createBrowserChannel } = require('./browser-channel');
 const { createBrowserDriver } = require('./browser-driver');
 const { createExtLink } = require('./browser-ext-link');
-const { saveBrowserGrant } = require('./config');
+const { saveBrowserGrant, CONFIG_DIR } = require('./config');
+const { createHandoff } = require('./handoff');
 const { detect: detectCapabilities } = require('./capabilities');
 // Phase 6.1/6.5 — external discovery: Claude/Codex JSONL + the opencode
 // SQLite DB. beta.31: both scanners run in a worker thread (scan-host.js) so
@@ -143,7 +144,13 @@ if (loadConfig().browser === true) {
   extLink = createExtLink({ log: (level, msg, data) => log(level, msg, data) });
   extLink.start().then((ok) => log('info', 'extension link ' + (ok ? 'listening' : 'failed'), { socket: extLink.socketPath }));
 }
+// WT ticket handoffs between agents on this machine (handoff.js). Off unless
+// config.json has "handoff": { "enabled": true }.
+const handoff = createHandoff({ dir: CONFIG_DIR, getConfig: loadConfig, log: (level, msg, data) => log(level, msg, data) });
+if (loadConfig().handoff.enabled === true) handoff.start().then((ok) => log('info', 'handoff ' + (ok ? 'listening' : 'failed'), { socket: handoff.socketPath }));
+
 const browserChannel = createBrowserChannel({
+  onHandoff: (args) => handoff.accept(args),
   getConfig: loadConfig,
   postResult: postBrowserResult,
   log: (level, msg, data) => log(level, msg, data),
