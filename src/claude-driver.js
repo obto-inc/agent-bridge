@@ -139,9 +139,26 @@ const COMPUTER_USE_GATED_READ_SET = new Set(COMPUTER_USE_READ_GRANT_TOOLS);
 const COMPUTER_USE_GATED_WRITE_SET = new Set(COMPUTER_USE_WRITE_TOOLS);
 
 // Protect ~/.obto-computer-use (and any custom OBTO_CU_HOME) per-client daemon
-// tokens & policy from the auto-allowed Read/Grep/Glob tools inside bridge-driven sessions (R9).
-const isProtectedComputerUsePath = (input, { baseDir, toolName } = {}) => {
+// tokens & policy from the auto-allowed Read/Grep/Glob tools inside bridge-driven sessions (R9, G1).
+const isProtectedComputerUsePath = (input, { baseDir, toolName, projectDir } = {}) => {
   if (!input || typeof input !== 'object') return false;
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const norm = (p) => (caseInsensitive ? p.toLowerCase() : p);
+  const sep = path.sep;
+  const isSameOrInside = (cand, root) => {
+    const nc = norm(cand);
+    const nr = norm(root);
+    if (nc === nr) return true;
+    const prefix = nr.endsWith(sep) ? nr : nr + sep;
+    return nc.startsWith(prefix);
+  };
+  const isAncestorDir = (cand, root) => {
+    const nc = norm(cand);
+    const nr = norm(root);
+    const prefix = nc.endsWith(sep) ? nc : nc + sep;
+    return nr.startsWith(prefix);
+  };
+
   const roots = new Set([path.resolve(path.join(os.homedir(), '.obto-computer-use'))]);
   if (process.env.OBTO_CU_HOME) roots.add(path.resolve(process.env.OBTO_CU_HOME));
   if (baseDir) roots.add(path.resolve(baseDir));
@@ -155,19 +172,27 @@ const isProtectedComputerUsePath = (input, { baseDir, toolName } = {}) => {
   }
 
   const checkWalkAncestor = toolName === 'Grep' || toolName === 'Glob';
+  const baseCwd = projectDir ? path.resolve(projectDir) : process.cwd();
   const fields = [
     { val: input.file_path, isDir: false },
     { val: input.path, isDir: true },
     { val: input.directory, isDir: true },
     { val: input.pattern, isDir: false },
   ];
+  // When Grep/Glob omits path & directory, it walks projectDir itself (G1c)
+  if (checkWalkAncestor &&
+      !(typeof input.path === 'string' && input.path.trim()) &&
+      !(typeof input.directory === 'string' && input.directory.trim())) {
+    fields.push({ val: baseCwd, isDir: true });
+  }
+
   for (const { val: raw, isDir } of fields) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
-    if (raw.includes('.obto-computer-use')) return true;
+    if (raw.toLowerCase().includes('.obto-computer-use')) return true;
     const expanded = raw === '~'
       ? os.homedir()
       : (raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw);
-    const resolved = path.resolve(expanded);
+    const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseCwd, expanded);
     const cands = [resolved];
     try {
       const rp = fs.realpathSync(resolved);
@@ -175,8 +200,8 @@ const isProtectedComputerUsePath = (input, { baseDir, toolName } = {}) => {
     } catch (_) {}
     for (const c of cands) {
       for (const root of resolvedRoots) {
-        if (c === root || c.startsWith(root + path.sep)) return true;
-        if (checkWalkAncestor && isDir && root.startsWith(c + path.sep)) return true;
+        if (isSameOrInside(c, root)) return true;
+        if (checkWalkAncestor && isDir && isAncestorDir(c, root)) return true;
       }
     }
   }
@@ -490,7 +515,7 @@ const tryResolvePermission = async (threadId, payload, log) => {
   return true;
 };
 
-const buildPermissionOptions = (log, threadId, { relayPermissions = RELAY_PERMISSIONS, clientOpts = {}, requestPerm = requestPermissionViaBridge } = {}) => {
+const buildPermissionOptions = (log, threadId, { relayPermissions = RELAY_PERMISSIONS, clientOpts = {}, projectDir = null, requestPerm = requestPermissionViaBridge } = {}) => {
   if (ALLOW_ALL) {
     log('warn', 'BRIDGE_ALLOW_ALL=1 — bypassing all tool permissions', { threadId });
     return {
@@ -500,9 +525,9 @@ const buildPermissionOptions = (log, threadId, { relayPermissions = RELAY_PERMIS
   }
   return {
     canUseTool: async (toolName, input) => {
-      // Block auto-allowed Read/Grep/Glob from reading ~/.obto-computer-use token files (R9)
+      // Block auto-allowed Read/Grep/Glob from reading ~/.obto-computer-use token files (R9, G1)
       if ((toolName === 'Read' || toolName === 'Grep' || toolName === 'Glob') &&
-          isProtectedComputerUsePath(input, Object.assign({}, clientOpts, { toolName }))) {
+          isProtectedComputerUsePath(input, Object.assign({}, clientOpts, { toolName, projectDir }))) {
         log('warn', 'blocked file tool access to .obto-computer-use credentials', { threadId, toolName });
         return {
           behavior: 'deny',
@@ -789,7 +814,7 @@ const driveFirstTouch = async ({ threadId, projectDir, payload, log }) => {
       disallowedTools: [...DISALLOWED_USER_COMPUTER_USE_TOOLS],
     },
     CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {},
-    buildPermissionOptions(log, threadId),
+    buildPermissionOptions(log, threadId, { projectDir }),
   );
 
   log('info', 'first-touch spawn', {
@@ -884,7 +909,7 @@ const driveResume = async ({ threadId, sessionId, projectDir, jsonlPath, lastJso
       disallowedTools: [...DISALLOWED_USER_COMPUTER_USE_TOOLS],
     },
     CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {},
-    buildPermissionOptions(log, threadId),
+    buildPermissionOptions(log, threadId, { projectDir }),
   );
 
   log('info', 'resuming session', {

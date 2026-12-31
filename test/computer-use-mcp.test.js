@@ -367,15 +367,32 @@ test('R2, R4a-d, R9: canUseTool resolves window_id, isolates per-thread grants, 
   assert.equal(c1AfterRevoke.behavior, 'allow');
   assert.equal(permPrompts.length, 3, 'Revoked daemon grant must force immediate re-approval');
 
-  // R9: Read/Grep/Glob blocked from ~/.obto-computer-use (direct path, tilde, ancestor walk, and symlink)
+  // R9 & G1: Read/Grep/Glob blocked from ~/.obto-computer-use (direct path, tilde, mixed case, "/", ancestor walk, relative/omitted path in projectDir, and symlink)
   const readDirect = await chat1('Read', { file_path: path.join(cuHome, 'tokens', 'antigravity.token') });
   assert.equal(readDirect.behavior, 'deny');
   const readTilde = await chat1('Read', { file_path: '~/.obto-computer-use/tokens/antigravity.token' });
   assert.equal(readTilde.behavior, 'deny');
+  // G1a: case-insensitive folder name on macOS
+  const readMixedCase = await chat1('Read', { file_path: '~/.OBTO-computer-use/tokens/antigravity.token' });
+  assert.equal(readMixedCase.behavior, 'deny');
+  const readCuHomeUpper = await chat1('Read', { file_path: path.join(cuHome.toUpperCase(), 'tokens', 'antigravity.token') });
+  assert.equal(readCuHomeUpper.behavior, 'deny');
+  // G1b: root "/" ancestor walk
+  const grepRoot = await chat1('Grep', { path: '/', pattern: 'ffff' });
+  assert.equal(grepRoot.behavior, 'deny');
   const grepAncestor = await chat1('Grep', { path: dir, pattern: 'ffff' });
   assert.equal(grepAncestor.behavior, 'deny');
   const globAncestor = await chat1('Glob', { path: '~', pattern: '**/*.token' });
   assert.equal(globAncestor.behavior, 'deny');
+  // G1c: omitted or relative path resolved against projectDir (blocked when projectDir is ancestor of cuHome / home)
+  const chatAtHome = claudeDriver._internal.buildPermissionOptions(log, 'chat-home', {
+    relayPermissions: true,
+    clientOpts,
+    projectDir: os.homedir(),
+    requestPerm: fakeRequestPerm,
+  }).canUseTool;
+  assert.equal((await chatAtHome('Grep', { pattern: 'token' })).behavior, 'deny');
+  assert.equal((await chatAtHome('Glob', { path: '.', pattern: '**/*.token' })).behavior, 'deny');
 
   // Symlink escape inside a normal folder pointing to cuHome token -> also blocked
   const linkDir = path.join(dir, 'project');
@@ -385,9 +402,17 @@ test('R2, R4a-d, R9: canUseTool resolves window_id, isolates per-thread grants, 
   const readSymlink = await chat1('Read', { file_path: linkPath });
   assert.equal(readSymlink.behavior, 'deny');
 
-  // Normal workspace file read is still allowed
-  const okRead = await chat1('Read', { file_path: path.join(linkDir, 'README.md') });
+  // Normal workspace file read & Grep inside a projectDir NOT containing cuHome are still allowed
+  const chatInProject = claudeDriver._internal.buildPermissionOptions(log, 'chat-proj', {
+    relayPermissions: true,
+    clientOpts,
+    projectDir: linkDir,
+    requestPerm: fakeRequestPerm,
+  }).canUseTool;
+  const okRead = await chatInProject('Read', { file_path: path.join(linkDir, 'README.md') });
   assert.equal(okRead.behavior, 'allow');
+  const okGrep = await chatInProject('Grep', { pattern: 'hello' });
+  assert.equal(okGrep.behavior, 'allow');
 
   // R2: wait tool on SDK MCP server never accepts/executes screenshot
   const srv = await buildComputerUseMcpServer({

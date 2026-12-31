@@ -230,7 +230,7 @@ const buildComputerUseMcpServer = async ({ threadId = '', log, clientOpts = {} }
       dy: z.number().int(),
     }, targetShape, postShotShape), async (args) => maybeWithScreenshot(await runTool('scroll', args, true), args, threadId, clientOpts)),
 
-    tool('type_text', 'Type text (capped at ~18s estimated duration) via hardware scan codes into an approved read_write app.', Object.assign({
+    tool('type_text', 'Type text (~320 chars at default 20ms delay; 18s estimated duration cap, hard max 2000 chars at 0ms) via hardware scan codes into an approved read_write app. Use paste_text for longer strings.', Object.assign({
       text: z.string(),
       delay_ms: z.number().int().optional(),
     }, targetShape, postShotShape), async (args) => maybeWithScreenshot(await runTool('type_text', args, true), args, threadId, clientOpts)),
