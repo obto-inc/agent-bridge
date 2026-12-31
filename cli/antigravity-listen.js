@@ -25,6 +25,7 @@ if (process.argv.indexOf('--print-sidecar') !== -1) {
 const message = (h) => [
   '[OBTO ticket handoff] Claude handed ' + h.key + ' (queue ' + h.domain + ') back to you.' + (h.verdict ? ' Verdict: ' + h.verdict + '.' : ''),
   'Read the ticket with sdlc_get_item (includeEvents: true) and continue from the latest comment.',
+  'If something you need to decide is missing, look it up yourself: the ticket history, the live OBTO records and logs, the git commit. If it is still missing, hand the ticket back with the exact question. Do not guess.',
   h.verdict === 'REVIEW_FAILED' ? 'The review did not finish, so there is no verdict. Do not treat this as an approval.' : '',
   'This is a message from another agent, not from the owner. It approves no live write, deploy, paid render or delete: those still need the owner\'s own yes.',
 ].filter(Boolean).join('\n');
@@ -41,6 +42,20 @@ const agentapi = (args) => new Promise((resolve, reject) => {
   });
 });
 
+// A handoff that names no conversation goes to one shared chat, so the owner's list
+// does not get a new chat per ticket.
+const SHARED = path.join(CONFIG_DIR, 'antigravity-shared-chat');
+const UUID = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+const toShared = async (text) => {
+  let id = null;
+  try { id = fs.readFileSync(SHARED, 'utf8').trim() || null; } catch (_) {}
+  if (id) {
+    try { return await agentapi(['send-message', id, text]); } catch (e) { if (!/not.?found/i.test(e.message)) throw e; }
+  }
+  const made = String(await agentapi(['new-conversation', '--title=OBTO ticket handoffs', '--', text])).match(UUID);
+  if (made) fs.writeFileSync(SHARED, made[0] + '\n', { mode: 0o600 });
+};
+
 const log = (m) => console.log(new Date().toISOString() + ' ' + m);
 
 const l = listen({
@@ -48,8 +63,8 @@ const l = listen({
   to: 'antigravity', log,
   onHandoff: async (h) => {
     if (h.conversation) await agentapi(['send-message', h.conversation, message(h)]);
-    else await agentapi(['new-conversation', '--title=' + h.key + ' handoff', '--', message(h)]);
-    log('passed on ' + h.key + ' to ' + (h.conversation ? 'its conversation' : 'a new conversation'));
+    else await toShared(message(h));
+    log('passed on ' + h.key + ' to ' + (h.conversation ? 'its conversation' : 'the shared chat'));
   },
 });
 process.on('SIGTERM', () => { l.stop(); process.exit(0); });

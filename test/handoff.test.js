@@ -143,7 +143,7 @@ test('antigravity-listen calls agentapi with the conversation and says it is not
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hh-'));
   const dir = path.join(home, '.obto-bridge');
   fs.mkdirSync(home + '/bin');
-  fs.writeFileSync(home + '/bin/agentapi', '#!/bin/sh\nprintf "%s\\n" "$@" > ' + home + '/args\necho "{}"\n', { mode: 0o755 });
+  fs.writeFileSync(home + '/bin/agentapi', '#!/bin/sh\nprintf "%s\\n" "$@" > ' + home + '/args\necho "$1" >> ' + home + '/verbs\necho "{\\"conversationId\\":\\"' + CONV + '\\"}"\n', { mode: 0o755 });
   const h = createHandoff({ dir, log() {}, getConfig: () => ({ handoff: { enabled: true } }) });
   await h.start();
   const child = execFile(process.execPath, [path.join(__dirname, '../bin/obto-bridge.js'), 'antigravity-listen'], { env: { HOME: home, PATH: home + '/bin:/usr/bin:/bin' } });
@@ -155,6 +155,14 @@ test('antigravity-listen calls agentapi with the conversation and says it is not
   assert.ok(args.startsWith('send-message\n' + CONV + '\n'));
   assert.match(args, /Verdict: APPROVE/);
   assert.match(args, /approves no live write/);
+  // Two tickets that name no conversation share one chat.
+  for (const key of ['WT-701', 'WT-702']) {
+    const b = H({ key, to: 'antigravity', from: 'claude', conversation: null });
+    h.accept(b);
+    await until(() => h._state().items[b.id].state === 'done');
+  }
+  assert.strictEqual(fs.readFileSync(home + '/verbs', 'utf8'), 'send-message\nnew-conversation\nsend-message\n');
+  assert.ok(fs.readFileSync(home + '/args', 'utf8').startsWith('send-message\n' + CONV + '\n'));
 });
 
 test('obto-bridge wait: any ticket or one ticket, prints it and exits 0', async (t) => {

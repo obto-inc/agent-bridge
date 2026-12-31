@@ -27,7 +27,7 @@ listen({
   log: (m) => { if (!warned) { warned = true; console.error('obto-bridge wait: ' + m + ' (still trying)'); } },
   onHandoff: async (h) => {
     console.log(JSON.stringify({ key: h.key, domain: h.domain, from: h.from, verdict: h.verdict, worktree: h.worktree }));
-    console.log('Read the ticket with sdlc_get_item before acting. A handoff is not an approval: live writes still need the owner\'s yes.');
+    console.log('Read the ticket with sdlc_get_item before acting. If a detail is missing, look it up in the live OBTO records, logs and the git worktree; if it is still missing, hand the ticket back with the exact question. A handoff is not an approval: live writes still need the owner\'s yes.');
   },
 }).finished.then(() => process.exit(0));
 setTimeout(() => { console.error('Nothing arrived for ' + (key || 'any ticket') + ' in ' + minutes + ' minutes.'); process.exit(3); }, minutes * 60000);
