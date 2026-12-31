@@ -13,7 +13,7 @@ const until = async (f, ms = 5000) => { const t = Date.now(); for (;;) { const v
 const setup = async (t, cfg, extra) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ho-'));
   const script = path.join(dir, 'review.sh');
-  fs.writeFileSync(script, '#!/bin/sh\necho "$@" >> ' + dir + '/calls\n[ -f ' + dir + '/slow ] && sleep 1\n[ -f ' + dir + '/bad ] && exit 1\necho \'{"ok":true,"verdict":"APPROVE","session_id":"sess-1"}\'\n', { mode: 0o755 });
+  fs.writeFileSync(script, '#!/bin/sh\necho "$@" >> ' + dir + '/calls\n[ -f ' + dir + '/slow ] && sleep 1\n[ -f ' + dir + '/bad ] && exit 1\necho \'{"ok":true,"verdict":"\'${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:+APPROVE}\'","session_id":"sess-1"}\'\n', { mode: 0o755 });
   const mk = () => createHandoff(Object.assign({ dir, log() {}, getConfig: () => ({ handoff: Object.assign({ enabled: true }, typeof cfg === 'function' ? cfg(script, dir) : cfg) }) }, extra));
   const h = mk();
   assert.strictEqual(await h.start(), true);

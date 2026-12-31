@@ -145,7 +145,10 @@ const createHandoff = (opts) => {
       accept({ id: h.id + '_back', key: h.key, domain: h.domain, to: h.from, from: 'claude', verdict: ok ? r.verdict : 'REVIEW_FAILED' });
       dispatch();
     };
-    const child = spawnFn(s.claudeReviewer, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    // Without this, a slow search moves to the background: `claude -p` then waits up to 10
+    // minutes for it and answers again, so the verdict comes late and without its VERDICT line.
+    const env = Object.assign({}, process.env, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' });
+    const child = spawnFn(s.claudeReviewer, args, { stdio: ['ignore', 'pipe', 'ignore'], env });
     const timer = setTimeout(() => child.kill('SIGTERM'), opts.reviewTimeoutMs || REVIEW_TIMEOUT_MS);
     child.stdout.on('data', (d) => { if (out.length < 1024 * 1024) out += d; });
     child.on('error', (e) => { log('error', 'handoff: reviewer did not start', { error: e.message }); done(-1); });
