@@ -156,3 +156,19 @@ test('antigravity-listen calls agentapi with the conversation and says it is not
   assert.match(args, /Verdict: APPROVE/);
   assert.match(args, /approves no live write/);
 });
+
+test('obto-bridge wait: any ticket or one ticket, prints it and exits 0', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hw-'));
+  const h = createHandoff({ dir: path.join(home, '.obto-bridge'), log() {}, getConfig: () => ({ handoff: { enabled: true } }) });
+  await h.start();
+  t.after(async () => { await h.stop(); fs.rmSync(home, { recursive: true, force: true }); });
+  const run = (args) => new Promise((r) => { execFile(process.execPath, [path.join(__dirname, '../bin/obto-bridge.js'), 'wait', ...args], { env: { HOME: home, PATH: process.env.PATH } }, (e, out) => r([e ? e.code : 0, out])); });
+  h.accept(H({ key: 'WT-7' }));
+  const [code, out] = await run(['--as', 'claude']);
+  assert.strictEqual(code, 0);
+  assert.match(out, /"key":"WT-7"/);
+  h.accept(H({ key: 'WT-8' }));
+  assert.match((await run(['wt-8', '--as', 'claude']))[1], /"key":"WT-8"/);
+  assert.strictEqual((await run(['nope', '--as', 'claude']))[0], 2);
+  assert.strictEqual((await run([]))[0], 2);
+});
