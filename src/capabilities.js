@@ -3,18 +3,16 @@
 // Phase 2b — what this machine can drive.
 //
 // `claude` and `opencode` are bundled SDKs (declared in package.json) and
-// self-contained: claude uses the Claude Agent SDK; opencode uses
-// @opencode-ai/sdk's createOpencode() which spawns its own local HTTP server.
-// Neither needs a CLI on PATH — they're always advertised.
-//
-// `codex` uses @openai/codex-sdk which delegates to the user's `codex` CLI
-// for auth/config, so we still probe PATH for it.
-//
-// Sent to the bridge as `?capabilities=claude,codex,...` on SSE connect; the
-// bridge records them in `agent_bridge_daemons` so the UI picker can offer
-// only what's actually installable across the account's machines.
+// self-contained. `codex` probes PATH. `browser` is opt-in via config.
+// `computer_use` is opt-in AND requires a live 1s /health probe + per-client
+// token (C4) via detectAsync(), refreshed on every SSE reconnect.
 
 const { spawnSync } = require('child_process');
+const {
+  isComputerUseEnabled,
+  loadClientToken,
+  probeDaemonHealth,
+} = require('./computer-use-client');
 
 const onPath = (cmd) => {
   try {
@@ -34,4 +32,21 @@ const detect = (cfg) => {
   return out;
 };
 
-module.exports = { detect, onPath };
+// Live capability probe for daemon connect/reconnect (C4): advertises
+// `computer_use` ONLY when enabled, the per-client token exists, AND the
+// local OBTO Computer Use.app daemon answers /health within 1s.
+const detectAsync = async (cfg, opts = {}) => {
+  const out = detect(cfg);
+  const enabled = cfg ? cfg.computerUse === true : isComputerUseEnabled(opts);
+  if (!enabled) return out;
+  const hasToken = Boolean(loadClientToken('devzone-bridge', opts));
+  if (!hasToken) return out;
+  const probeFn = opts.probeHealth || probeDaemonHealth;
+  const health = await probeFn(Object.assign({ timeoutMs: 1000, url: cfg && cfg.computerUseUrl }, opts));
+  if (health && health.ok) {
+    out.push('computer_use');
+  }
+  return out;
+};
+
+module.exports = { detect, detectAsync, onPath };

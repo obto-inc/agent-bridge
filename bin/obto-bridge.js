@@ -12,6 +12,7 @@ const subcommands = {
   'install-service':   '../cli/install-service',
   'uninstall-service': '../cli/uninstall-service',
   browser:             '../cli/browser',
+  'computer-use':      '../cli/computer-use',
   wait:                '../cli/wait',
   'antigravity-listen': '../cli/antigravity-listen',
 };
@@ -29,6 +30,7 @@ const usage = () => {
   console.error('  uninstall-service     Stop the background daemon and remove the unit.');
   console.error('  start                 Run the daemon (foreground).');
   console.error('  browser enable|disable|status|allow|deny|grants  Let the OBTO agent drive an OBTO Chrome window here (off by default; per-site grants).');
+  console.error('  computer-use enable|disable|status|pause|revoke-grants  Manage local OBTO Computer Use daemon integration (off by default; timed session grants).');
   console.error('  wait [WT-key] --as claude|antigravity  Block until that ticket (or any) is handed to this agent, print it, exit.');
   console.error('  antigravity-listen    Run by the Antigravity sidecar: passes ticket handoffs into its conversation.');
   console.error('  status                Daemon health (connected / reconnecting / stopped) + bindings. --json');

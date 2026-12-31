@@ -18,11 +18,12 @@ const { loadState, saveState, getAgentSession, setAgentSession } = require('./st
 const { drive, tryResolvePermission, agentFor } = require('./driver');
 const { postAgentActivity, claimThread, postExternalSync, postBrowserResult } = require('./bridge-http');
 const { createBrowserChannel } = require('./browser-channel');
+const { createComputerUseChannel } = require('./computer-use-channel');
 const { createBrowserDriver } = require('./browser-driver');
 const { createExtLink } = require('./browser-ext-link');
 const { saveBrowserGrant, CONFIG_DIR } = require('./config');
 const { createHandoff } = require('./handoff');
-const { detect: detectCapabilities } = require('./capabilities');
+const { detect: detectCapabilities, detectAsync: detectCapabilitiesAsync } = require('./capabilities');
 // Phase 6.1/6.5 — external discovery: Claude/Codex JSONL + the opencode
 // SQLite DB. beta.31: both scanners run in a worker thread (scan-host.js) so
 // a slow scan never stalls the SSE reader.
@@ -167,8 +168,16 @@ const browserChannel = createBrowserChannel({
   },
 });
 
+const computerUseChannel = createComputerUseChannel({
+  getConfig: loadConfig,
+  postResult: postBrowserResult,
+  log: (level, msg, data) => log(level, msg, data),
+  version: DAEMON_VERSION,
+});
+
 const handleEvent = async (sseEvent) => {
   if (sseEvent.event === 'browser.cmd') { await browserChannel.handle(sseEvent.data); return; }
+  if (sseEvent.event === 'computer_use.cmd') { await computerUseChannel.handle(sseEvent.data); return; }
   if (sseEvent.event !== 'reply') return;
   let payload;
   try {
@@ -399,8 +408,19 @@ const handleEvent = async (sseEvent) => {
 };
 
 const start = () => {
-  // Phase 2b — advertise capabilities to the bridge on connect so the UI
-  // picker can offer just the agents that are actually installable here.
+  const buildStreamUrl = async () => {
+    const fresh = loadConfig();
+    const capabilities = await detectCapabilitiesAsync(fresh);
+    return fresh.baseUrl.replace(/\/$/, '') +
+      '/api/bridge/stream' +
+      '?agentId=' + encodeURIComponent(fresh.agentId) +
+      '&capabilities=' + encodeURIComponent(capabilities.join(',')) +
+      '&version=' + encodeURIComponent(DAEMON_VERSION) +
+      // beta.32 — opt in to the bridge's Last-Event-ID replay (browsers do not).
+      '&replay=1';
+  };
+
+  // Phase 2b — advertise capabilities to the bridge on connect (refreshed on reconnect).
   const capabilities = detectCapabilities(loadConfig());
 
   log('info', 'starting daemon', {
@@ -416,15 +436,8 @@ const start = () => {
     streamCursor: cursor.lastEventId(),
   });
 
-  const url = cfg.baseUrl.replace(/\/$/, '') +
-    '/api/bridge/stream' +
-    '?agentId=' + encodeURIComponent(cfg.agentId) +
-    '&capabilities=' + encodeURIComponent(capabilities.join(',')) +
-    '&version=' + encodeURIComponent(DAEMON_VERSION) +
-    // beta.32 — opt in to the bridge's Last-Event-ID replay (browsers do not).
-    '&replay=1';
   stream = startStream({
-    url,
+    getUrl: buildStreamUrl,
     // Re-read config on every (re)connect so a rotated token (via
     // `obto-bridge rotate-token`, which rewrites config.json) is picked up
     // automatically without restarting the daemon.

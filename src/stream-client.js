@@ -134,15 +134,16 @@ const connectOnce = async ({ url, headers, onEvent, onError, log }) => {
 //               the daemon mirrors it into ~/.obto-bridge/daemon-status.json.
 //   onFatal     optional (err) — called ONCE on 401/402/403; the loop stops.
 //               Without it the loop keeps retrying like before.
-const startStream = ({ url, getHeaders, headers, onEvent, onStatus, onFatal, log }) => {
+const startStream = ({ url, getUrl, getHeaders, headers, onEvent, onStatus, onFatal, log }) => {
   let stopped = false;
   let backoff = BACKOFF_MIN_MS;
   let currentAc = null;
   let unreachableSince = null;
   let lastUnreachableMinLogged = -1;
 
-  // Back-compat: callers can pass a static `headers` object OR a `getHeaders`
-  // callback. The callback wins; otherwise we wrap the static object.
+  // Back-compat: callers can pass a static `url` OR an async `getUrl` callback
+  // (re-evaluated on every connect/reconnect so live capabilities stay fresh).
+  const resolveUrl = typeof getUrl === 'function' ? getUrl : async () => url;
   const resolveHeaders = typeof getHeaders === 'function'
     ? getHeaders
     : () => headers;
@@ -170,8 +171,9 @@ const startStream = ({ url, getHeaders, headers, onEvent, onStatus, onFatal, log
   const loop = async () => {
     while (!stopped) {
       try {
+        const resolvedUrl = await resolveUrl();
         currentAc = await connectOnce({
-          url,
+          url: resolvedUrl,
           headers: resolveHeaders(),
           onEvent,
           onError: (err) => {

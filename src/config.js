@@ -65,6 +65,13 @@ const loadConfig = () => {
     browserGrants: file.browserGrants && typeof file.browserGrants === 'object' ? file.browserGrants : {},
     // DZ-B1 B1-5 — site grants approved on a DevZone card are accepted unless turned off here.
     browserRemoteGrants: file.browserRemoteGrants !== false,
+    // Optional local OBTO Computer Use daemon wiring (off by default).
+    computerUse:
+      process.env.BRIDGE_COMPUTER_USE === '0'
+        ? false
+        : (process.env.BRIDGE_COMPUTER_USE === '1') || file.computerUse === true,
+    computerUseUrl:
+      process.env.OBTO_CU_URL || file.computerUseUrl || 'http://127.0.0.1:47821',
     discovery: (() => {
       const v = String(process.env.BRIDGE_DISCOVERY || file.discovery || 'metadata').trim().toLowerCase();
       return v === 'full' ? 'full' : 'metadata';

@@ -8,6 +8,14 @@ const os = require('os');
 const { encodeProjectDir } = require('./session-scanner');
 const bridgeHttp = require('./bridge-http');
 const { buildBridgeMcpServer } = require('./bridge-mcp-server');
+const {
+  COMPUTER_USE_AUTO_ALLOWED_TOOLS,
+  COMPUTER_USE_READ_GRANT_TOOLS,
+  COMPUTER_USE_WRITE_TOOLS,
+  DISALLOWED_USER_COMPUTER_USE_TOOLS,
+  buildComputerUseMcpServer,
+} = require('./computer-use-mcp');
+const { callDaemon } = require('./computer-use-client');
 // Phase 5a — when this engine first touches a thread that already has bridge
 // history (provider switch / adopted thread), inject that history into the
 // first prompt so the session starts with context instead of amnesia.
@@ -117,6 +125,7 @@ const isStaleVsBaseline = (jsonlPath, baselineMtimeMs) => {
 const ALLOWED_TOOLS = new Set([
   'mcp__bridge__bridge_post',
   'mcp__bridge__bridge_thread_read',
+  ...COMPUTER_USE_AUTO_ALLOWED_TOOLS,
   'Read',
   'Glob',
   'Grep',
@@ -125,6 +134,52 @@ const ALLOWED_TOOLS = new Set([
   'NotebookRead',
   'TodoWrite',
 ]);
+
+const COMPUTER_USE_GATED_READ_SET = new Set(COMPUTER_USE_READ_GRANT_TOOLS);
+const COMPUTER_USE_GATED_WRITE_SET = new Set(COMPUTER_USE_WRITE_TOOLS);
+
+// Per-thread active timed session grants cached locally after verified human
+// Permission Relay approval (backed by daemon-enforced TTL in OBTO Computer Use.app).
+// Key: `${threadId}:${app.toLowerCase()}` -> { mode: 'read_only'|'read_write', expiresAt }
+const threadComputerUseGrants = new Map();
+
+const hasActiveLocalGrant = (threadId, appName, needsWrite) => {
+  if (!threadId || !appName) return false;
+  const g = threadComputerUseGrants.get(threadId + ':' + String(appName).toLowerCase());
+  if (!g || Date.now() >= g.expiresAt) return false;
+  if (needsWrite && g.mode !== 'read_write') return false;
+  return true;
+};
+
+const issueDaemonSessionGrant = async ({ threadId, app, bundleId, mode, decidedBy, log }) => {
+  if (!app) return false;
+  const ttlSeconds = 600; // 10-minute timed session grant (C1/C2)
+  const res = await callDaemon({
+    urlPath: '/grant',
+    method: 'POST',
+    clientId: 'devzone-bridge-control',
+    body: {
+      client_id: 'devzone-bridge',
+      app,
+      bundle_id: bundleId || '',
+      mode,
+      ttl_seconds: ttlSeconds,
+      granted_by: decidedBy || 'devzone-human',
+      thread_id: threadId || '',
+    },
+    timeoutMs: 3000,
+  });
+  if (res && res.ok) {
+    threadComputerUseGrants.set(threadId + ':' + String(app).toLowerCase(), {
+      mode,
+      expiresAt: Date.now() + ttlSeconds * 1000,
+    });
+    if (log) log('info', 'issued timed computer_use session grant', { threadId, app, mode, ttlSeconds });
+    return true;
+  }
+  if (log) log('warn', 'failed to issue computer_use session grant', { threadId, app, mode, error: res && res.message || res && res.error });
+  return false;
+};
 
 // ── Permission relay ──────────────────────────────────────────────────────
 // Single-pending-per-thread. If Claude requests a tool needing approval, we
@@ -327,6 +382,29 @@ const buildPermissionOptions = (log, threadId) => {
       if (ALLOWED_TOOLS.has(toolName)) {
         return { behavior: 'allow', updatedInput: input };
       }
+      // Check active timed session grant for gated computer-use read/write tools (C1, C2).
+      // The daemon itself still enforces grant expiry, local app approval, Pause, and Kill Switch.
+      const isCuRead = COMPUTER_USE_GATED_READ_SET.has(toolName);
+      const isCuWrite = COMPUTER_USE_GATED_WRITE_SET.has(toolName);
+      if (isCuRead || isCuWrite) {
+        const targetApp = input && typeof input.app === 'string' ? input.app.trim() : '';
+        if (targetApp && hasActiveLocalGrant(threadId, targetApp, isCuWrite)) {
+          return { behavior: 'allow', updatedInput: input };
+        }
+        if (RELAY_PERMISSIONS) {
+          const decision = await requestPermissionViaBridge(threadId, toolName, input, log);
+          if (decision && decision.behavior === 'allow' && targetApp) {
+            await issueDaemonSessionGrant({
+              threadId,
+              app: targetApp,
+              mode: isCuWrite ? 'read_write' : 'read_only',
+              decidedBy: decision.decidedBy || 'devzone-human',
+              log,
+            });
+          }
+          return decision;
+        }
+      }
       if (RELAY_PERMISSIONS) {
         return await requestPermissionViaBridge(threadId, toolName, input, log);
       }
@@ -419,7 +497,16 @@ const buildPromptForSdk = async (payload, envelopeText, log) => {
   })();
 };
 
-const buildBootstrapPrompt = (payload) =>
+const buildMcpServers = async (bridgeServer, log) => {
+  const servers = { bridge: bridgeServer };
+  const cu = await buildComputerUseMcpServer({ log });
+  if (cu) {
+    servers.obto_computer_use = cu;
+  }
+  return servers;
+};
+
+const buildBootstrapPrompt = (payload, { hasComputerUse = false } = {}) =>
   buildEnvelope(payload) +
   '\n\n---\n' +
   'You are a Claude session spawned by the OBTO Agent Bridge daemon to handle ' +
@@ -430,7 +517,11 @@ const buildBootstrapPrompt = (payload) =>
   'served by the "bridge" server (running locally inside this daemon).\n\n' +
   'TOOLS YOU MUST USE — by their fully-qualified MCP names:\n' +
   '  • mcp__bridge__bridge_post — post a reply on this thread\n' +
-  '  • mcp__bridge__bridge_thread_read — read prior messages on this thread\n\n' +
+  '  • mcp__bridge__bridge_thread_read — read prior messages on this thread\n' +
+  (hasComputerUse
+    ? '  • mcp__obto_computer_use__* — inspect or control explicitly approved local macOS apps (deny-by-default; read-only tools are allowed, input actions require human approval)\n'
+    : '') +
+  '\n' +
   'Do NOT use mcp__claude_ai_OBTO-APP__bridge_post if it appears in your tool ' +
   'list — that one routes through an unreliable proxy that times out and will ' +
   'silently fail. Always prefer mcp__bridge__*.\n\n' +
@@ -523,6 +614,7 @@ const runQuery = async (sdk, prompt, options) => {
 const driveFirstTouch = async ({ threadId, projectDir, payload, log }) => {
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   const bridgeServer = await buildBridgeMcpServer({ log });
+  const mcpServers = await buildMcpServers(bridgeServer, log);
   // Phase 5a — prior thread history (empty string for brand-new threads).
   const historyBlock = await buildHistoryBlock({
     threadId,
@@ -532,13 +624,16 @@ const driveFirstTouch = async ({ threadId, projectDir, payload, log }) => {
   });
   const prompt = await buildPromptForSdk(
     payload,
-    historyBlock + buildBootstrapPrompt(payload),
+    historyBlock + buildBootstrapPrompt(payload, { hasComputerUse: Boolean(mcpServers.obto_computer_use) }),
     log,
   );
   const options = Object.assign(
     {
       cwd: projectDir,
-      mcpServers: { bridge: bridgeServer },
+      mcpServers,
+      // Prevent bridge sessions from double-loading user-level ~/.claude.json
+      // `obto-computer-use` (which runs under `claude-code` without session grants).
+      disallowedTools: [...DISALLOWED_USER_COMPUTER_USE_TOOLS],
     },
     CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {},
     buildPermissionOptions(log, threadId),
@@ -626,12 +721,14 @@ const driveResume = async ({ threadId, sessionId, projectDir, jsonlPath, lastJso
 
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   const bridgeServer = await buildBridgeMcpServer({ log });
+  const mcpServers = await buildMcpServers(bridgeServer, log);
   const prompt = await buildPromptForSdk(payload, buildEnvelope(payload), log);
   const options = Object.assign(
     {
       resume: sessionId,
       cwd: projectDir,
-      mcpServers: { bridge: bridgeServer },
+      mcpServers,
+      disallowedTools: [...DISALLOWED_USER_COMPUTER_USE_TOOLS],
     },
     CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {},
     buildPermissionOptions(log, threadId),
@@ -853,5 +950,5 @@ module.exports = {
   buildEnvelope,
   buildBootstrapPrompt,
   tryResolvePermission,
-  _internal: { consumeQuery, relayTurn, explainSpawnError, claudeBin: CLAUDE_BIN, requestPermissionViaBridge, pendingPermissions },
+  _internal: { consumeQuery, relayTurn, explainSpawnError, claudeBin: CLAUDE_BIN, requestPermissionViaBridge, pendingPermissions, ALLOWED_TOOLS, buildMcpServers, DISALLOWED_USER_COMPUTER_USE_TOOLS, threadComputerUseGrants, hasActiveLocalGrant },
 };
