@@ -66,19 +66,20 @@ const createComputerUseChannel = ({ getConfig, postResult, log, version, clientO
     if (!cfg || !cfg.computerUse) {
       return reply(false, { error: 'computer_use_disabled' });
     }
-    if (cmd.agentId && cmd.agentId !== cfg.agentId) {
+    // Require exact machine match — missing agentId is refused (R3, matches browser-channel.js)
+    const targetMachine = String(cmd.agentId || '').trim();
+    if (!targetMachine || targetMachine !== cfg.agentId) {
       return reply(false, { error: 'wrong_machine' });
     }
 
+    // Require valid, non-expired expiresAt within ceiling (R3, matches browser-channel.js)
     const now = Date.now();
-    if (cmd.expiresAt) {
-      const exp = Date.parse(cmd.expiresAt);
-      if (!Number.isFinite(exp) || exp < now) {
-        return reply(false, { error: 'expired' });
-      }
-      if (exp > now + MAX_FUTURE_EXPIRY_MS) {
-        return reply(false, { error: 'expiry_too_far' });
-      }
+    const exp = cmd.expiresAt ? Date.parse(cmd.expiresAt) : NaN;
+    if (!Number.isFinite(exp) || exp < now) {
+      return reply(false, { error: 'expired' });
+    }
+    if (exp > now + MAX_FUTURE_EXPIRY_MS) {
+      return reply(false, { error: 'expiry_too_far' });
     }
 
     const action = String(cmd.action || '').trim();
@@ -106,7 +107,9 @@ const createComputerUseChannel = ({ getConfig, postResult, log, version, clientO
 
     if (action === 'grant') {
       const app = String(args.app || '').trim();
+      const threadId = String(args.thread_id || '').trim();
       if (!app) return reply(false, { error: 'missing_app' });
+      if (!threadId) return reply(false, { error: 'missing_thread_id' });
       const mode = args.mode === 'read_write' ? 'read_write' : 'read_only';
       const ttlSeconds = Math.max(30, Math.min(1800, Number(args.ttl_seconds || 600)));
       const res = await callDaemon(Object.assign({
@@ -120,7 +123,7 @@ const createComputerUseChannel = ({ getConfig, postResult, log, version, clientO
           mode,
           ttl_seconds: ttlSeconds,
           granted_by: String(args.granted_by || 'devzone-human'),
-          thread_id: String(args.thread_id || ''),
+          thread_id: threadId,
         },
         timeoutMs: 3000,
       }, clientOpts));

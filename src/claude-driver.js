@@ -138,23 +138,144 @@ const ALLOWED_TOOLS = new Set([
 const COMPUTER_USE_GATED_READ_SET = new Set(COMPUTER_USE_READ_GRANT_TOOLS);
 const COMPUTER_USE_GATED_WRITE_SET = new Set(COMPUTER_USE_WRITE_TOOLS);
 
-// Per-thread active timed session grants cached locally after verified human
-// Permission Relay approval (backed by daemon-enforced TTL in OBTO Computer Use.app).
-// Key: `${threadId}:${app.toLowerCase()}` -> { mode: 'read_only'|'read_write', expiresAt }
-const threadComputerUseGrants = new Map();
+// Protect ~/.obto-computer-use (and any custom OBTO_CU_HOME) per-client daemon
+// tokens & policy from the auto-allowed Read/Grep/Glob tools inside bridge-driven sessions (R9).
+const isProtectedComputerUsePath = (input, { baseDir, toolName } = {}) => {
+  if (!input || typeof input !== 'object') return false;
+  const roots = new Set([path.resolve(path.join(os.homedir(), '.obto-computer-use'))]);
+  if (process.env.OBTO_CU_HOME) roots.add(path.resolve(process.env.OBTO_CU_HOME));
+  if (baseDir) roots.add(path.resolve(baseDir));
+  const resolvedRoots = [];
+  for (const r of roots) {
+    resolvedRoots.push(r);
+    try {
+      const rp = fs.realpathSync(r);
+      if (rp !== r) resolvedRoots.push(rp);
+    } catch (_) {}
+  }
 
-const hasActiveLocalGrant = (threadId, appName, needsWrite) => {
-  if (!threadId || !appName) return false;
-  const g = threadComputerUseGrants.get(threadId + ':' + String(appName).toLowerCase());
-  if (!g || Date.now() >= g.expiresAt) return false;
-  if (needsWrite && g.mode !== 'read_write') return false;
-  return true;
+  const checkWalkAncestor = toolName === 'Grep' || toolName === 'Glob';
+  const fields = [
+    { val: input.file_path, isDir: false },
+    { val: input.path, isDir: true },
+    { val: input.directory, isDir: true },
+    { val: input.pattern, isDir: false },
+  ];
+  for (const { val: raw, isDir } of fields) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    if (raw.includes('.obto-computer-use')) return true;
+    const expanded = raw === '~'
+      ? os.homedir()
+      : (raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw);
+    const resolved = path.resolve(expanded);
+    const cands = [resolved];
+    try {
+      const rp = fs.realpathSync(resolved);
+      if (rp !== resolved) cands.push(rp);
+    } catch (_) {}
+    for (const c of cands) {
+      for (const root of resolvedRoots) {
+        if (c === root || c.startsWith(root + path.sep)) return true;
+        if (checkWalkAncestor && isDir && root.startsWith(c + path.sep)) return true;
+      }
+    }
+  }
+  return false;
 };
 
-const issueDaemonSessionGrant = async ({ threadId, app, bundleId, mode, decidedBy, log }) => {
-  if (!app) return false;
+// Resolve window_id, app, and screenshot_app to a single unambiguous target app
+// BEFORE asking the human, refusing any mismatch (R2, R4a).
+const resolveComputerUseTarget = async ({ input, threadId, clientOpts = {} }) => {
+  const args = (input && typeof input === 'object') ? input : {};
+  const reqApp = typeof args.app === 'string' ? args.app.trim() : '';
+  const reqShotApp = typeof args.screenshot_app === 'string' ? args.screenshot_app.trim() : '';
+  const reqWid = Number.isInteger(args.window_id) ? args.window_id : null;
+
+  if (reqApp && reqShotApp && reqApp.toLowerCase() !== reqShotApp.toLowerCase()) {
+    return {
+      ok: false,
+      error: 'Refused: screenshot_app ("' + reqShotApp + '") does not match target app ("' + reqApp + '").',
+    };
+  }
+
+  let resolvedApp = reqApp;
+  let resolvedBundleId = '';
+
+  // Ask daemon list_windows to resolve window_id or fallback frontmost app
+  if (reqWid != null || !resolvedApp) {
+    const lw = await callDaemon(Object.assign({
+      urlPath: '/tool',
+      method: 'POST',
+      clientId: 'devzone-bridge',
+      body: { tool: 'list_windows', arguments: {}, thread_id: threadId || '' },
+      timeoutMs: 3000,
+    }, clientOpts));
+    if (!lw || !lw.ok) {
+      return { ok: false, error: (lw && lw.error) || 'Could not query OBTO Computer Use windows.' };
+    }
+    const wins = Array.isArray(lw.windows) ? lw.windows : [];
+    if (reqWid != null) {
+      const match = wins.find((w) => w.window_id === reqWid);
+      if (!match) {
+        return { ok: false, error: 'Window ID ' + reqWid + ' was not found among open windows.' };
+      }
+      if (reqApp && match.app.toLowerCase() !== reqApp.toLowerCase() && (match.bundle_id || '').toLowerCase() !== reqApp.toLowerCase()) {
+        return {
+          ok: false,
+          error: 'Refused: window_id ' + reqWid + ' belongs to "' + match.app + '", not "' + reqApp + '".',
+        };
+      }
+      if (reqShotApp && match.app.toLowerCase() !== reqShotApp.toLowerCase() && (match.bundle_id || '').toLowerCase() !== reqShotApp.toLowerCase()) {
+        return {
+          ok: false,
+          error: 'Refused: screenshot_app "' + reqShotApp + '" does not match window_id ' + reqWid + ' ("' + match.app + '").',
+        };
+      }
+      resolvedApp = match.app;
+      resolvedBundleId = match.bundle_id || '';
+    } else if (!resolvedApp) {
+      const front = String(lw.frontmost_app || '').trim();
+      if (!front) {
+        return { ok: false, error: 'Specify an explicit app or window_id for Computer Use.' };
+      }
+      const match = wins.find((w) => w.app.toLowerCase() === front.toLowerCase());
+      resolvedApp = front;
+      resolvedBundleId = (match && match.bundle_id) || '';
+    }
+  }
+
+  if (!resolvedApp) {
+    return { ok: false, error: 'Could not determine target app for Computer Use request.' };
+  }
+  return { ok: true, app: resolvedApp, bundleId: resolvedBundleId };
+};
+
+// Always query the daemon's live /grants list (ZERO stale local cache, R4b).
+const hasActiveDaemonGrant = async ({ threadId, app, bundleId, needsWrite, clientOpts = {} }) => {
+  if (!threadId || !app) return false;
+  const res = await callDaemon(Object.assign({
+    urlPath: '/grants',
+    method: 'GET',
+    clientId: 'devzone-bridge-control',
+    timeoutMs: 2500,
+  }, clientOpts));
+  if (!res || !res.ok || !Array.isArray(res.grants)) return false;
+  const lowApp = String(app).toLowerCase();
+  const lowBid = String(bundleId || '').toLowerCase();
+  return res.grants.some((g) => {
+    if (g.client_id !== 'devzone-bridge') return false;
+    if (g.thread_id !== threadId) return false;
+    if (Number(g.remaining_seconds || 0) <= 0) return false;
+    if (needsWrite && g.mode !== 'read_write') return false;
+    if (lowBid && g.bundle_id && String(g.bundle_id).toLowerCase() === lowBid) return true;
+    return String(g.app || '').toLowerCase() === lowApp;
+  });
+};
+
+const issueDaemonSessionGrant = async ({ threadId, app, bundleId, mode, decidedBy, log, clientOpts = {} }) => {
+  if (!app || !threadId) return { ok: false, error: 'missing_app_or_thread' };
   const ttlSeconds = 600; // 10-minute timed session grant (C1/C2)
-  const res = await callDaemon({
+  const res = await callDaemon(Object.assign({
     urlPath: '/grant',
     method: 'POST',
     clientId: 'devzone-bridge-control',
@@ -165,20 +286,16 @@ const issueDaemonSessionGrant = async ({ threadId, app, bundleId, mode, decidedB
       mode,
       ttl_seconds: ttlSeconds,
       granted_by: decidedBy || 'devzone-human',
-      thread_id: threadId || '',
+      thread_id: threadId,
     },
     timeoutMs: 3000,
-  });
+  }, clientOpts));
   if (res && res.ok) {
-    threadComputerUseGrants.set(threadId + ':' + String(app).toLowerCase(), {
-      mode,
-      expiresAt: Date.now() + ttlSeconds * 1000,
-    });
-    if (log) log('info', 'issued timed computer_use session grant', { threadId, app, mode, ttlSeconds });
-    return true;
+    if (log) log('info', 'issued timed computer_use session grant', { threadId, app, mode, ttlSeconds, grantedBy: decidedBy });
+    return res;
   }
-  if (log) log('warn', 'failed to issue computer_use session grant', { threadId, app, mode, error: res && res.message || res && res.error });
-  return false;
+  if (log) log('warn', 'failed to issue computer_use session grant', { threadId, app, mode, error: (res && (res.message || res.error)) || 'unknown' });
+  return res || { ok: false, error: 'grant_failed' };
 };
 
 // ── Permission relay ──────────────────────────────────────────────────────
@@ -213,9 +330,10 @@ const settle = (threadId, pending, decision, log) => {
     toolName: pending.toolName,
     approved: decision.behavior === 'allow',
     decidedVia: decision.decidedVia || null,
+    decidedBy: decision.decidedBy || null,
   });
   pending.resolve(decision.behavior === 'allow'
-    ? { behavior: 'allow', updatedInput: pending.input }
+    ? { behavior: 'allow', updatedInput: pending.input, decidedBy: decision.decidedBy || null }
     : { behavior: 'deny', message: decision.message });
 };
 
@@ -231,7 +349,8 @@ const checkDecision = async (threadId, pending, log) => {
     const d = r && r.data ? r.data : {};
     if (r && r.ok && d.decision === 'pending') return;
     if (r && r.ok && d.decision === 'allow' && d.decidedBy && d.decidedBy.kind === 'human') {
-      settle(threadId, pending, { behavior: 'allow', decidedVia: d.decidedBy.via }, log);
+      const approverLabel = d.decidedBy.name || d.decidedBy.email || d.decidedBy.userId || d.decidedBy.via || 'human';
+      settle(threadId, pending, { behavior: 'allow', decidedVia: d.decidedBy.via, decidedBy: approverLabel }, log);
       return;
     }
     if (r && r.ok && d.decision === 'deny') {
@@ -257,7 +376,7 @@ const checkDecision = async (threadId, pending, log) => {
   }
 };
 
-const requestPermissionViaBridge = async (threadId, toolName, input, log) => {
+const requestPermissionViaBridge = async (threadId, toolName, input, log, opts = {}) => {
   if (pendingPermissions.has(threadId)) {
     return {
       behavior: 'deny',
@@ -297,9 +416,11 @@ const requestPermissionViaBridge = async (threadId, toolName, input, log) => {
   }
 
   const minutes = Math.max(1, Math.floor(RELAY_TIMEOUT_MS / 60000));
+  const grantNote = opts && opts.grantSummary ? ('\n\nScope: ' + opts.grantSummary) : '';
   const body =
     '🔐 Permission request ' + permId +
     '\n\nTool: ' + toolName +
+    grantNote +
     '\nInput:\n' + inputJson +
     '\n\nReply "approve" from the bridge page or DevZone to allow; any other reply ' +
     'denies. Only you can approve: replies from the agent do not count. Times out in ' +
@@ -369,7 +490,7 @@ const tryResolvePermission = async (threadId, payload, log) => {
   return true;
 };
 
-const buildPermissionOptions = (log, threadId) => {
+const buildPermissionOptions = (log, threadId, { relayPermissions = RELAY_PERMISSIONS, clientOpts = {}, requestPerm = requestPermissionViaBridge } = {}) => {
   if (ALLOW_ALL) {
     log('warn', 'BRIDGE_ALLOW_ALL=1 — bypassing all tool permissions', { threadId });
     return {
@@ -379,34 +500,66 @@ const buildPermissionOptions = (log, threadId) => {
   }
   return {
     canUseTool: async (toolName, input) => {
+      // Block auto-allowed Read/Grep/Glob from reading ~/.obto-computer-use token files (R9)
+      if ((toolName === 'Read' || toolName === 'Grep' || toolName === 'Glob') &&
+          isProtectedComputerUsePath(input, Object.assign({}, clientOpts, { toolName }))) {
+        log('warn', 'blocked file tool access to .obto-computer-use credentials', { threadId, toolName });
+        return {
+          behavior: 'deny',
+          message: 'Access to ~/.obto-computer-use (daemon tokens and policy) is blocked by bridge security policy.',
+        };
+      }
       if (ALLOWED_TOOLS.has(toolName)) {
         return { behavior: 'allow', updatedInput: input };
       }
-      // Check active timed session grant for gated computer-use read/write tools (C1, C2).
-      // The daemon itself still enforces grant expiry, local app approval, Pause, and Kill Switch.
+      // Gated computer-use read/write tools: resolve exact target (refuse mismatch),
+      // check live daemon /grants for THIS thread, else ask human with explicit 10-min scope (R2, R4).
       const isCuRead = COMPUTER_USE_GATED_READ_SET.has(toolName);
       const isCuWrite = COMPUTER_USE_GATED_WRITE_SET.has(toolName);
       if (isCuRead || isCuWrite) {
-        const targetApp = input && typeof input.app === 'string' ? input.app.trim() : '';
-        if (targetApp && hasActiveLocalGrant(threadId, targetApp, isCuWrite)) {
+        const target = await resolveComputerUseTarget({ input, threadId, clientOpts });
+        if (!target.ok) {
+          return { behavior: 'deny', message: target.error };
+        }
+        const alreadyGranted = await hasActiveDaemonGrant({
+          threadId,
+          app: target.app,
+          bundleId: target.bundleId,
+          needsWrite: isCuWrite,
+          clientOpts,
+        });
+        if (alreadyGranted) {
           return { behavior: 'allow', updatedInput: input };
         }
-        if (RELAY_PERMISSIONS) {
-          const decision = await requestPermissionViaBridge(threadId, toolName, input, log);
-          if (decision && decision.behavior === 'allow' && targetApp) {
-            await issueDaemonSessionGrant({
+        if (relayPermissions) {
+          const grantMode = isCuWrite ? 'read_write' : 'read_only';
+          const grantSummary =
+            'Approving grants this chat (' + threadId + ') ' + grantMode +
+            ' access to "' + target.app + '" for 10 minutes (stop anytime in OBTO Computer Use menu bar).';
+          const decision = await requestPerm(threadId, toolName, input, log, { grantSummary });
+          if (decision && decision.behavior === 'allow') {
+            const grantRes = await issueDaemonSessionGrant({
               threadId,
-              app: targetApp,
-              mode: isCuWrite ? 'read_write' : 'read_only',
+              app: target.app,
+              bundleId: target.bundleId,
+              mode: grantMode,
               decidedBy: decision.decidedBy || 'devzone-human',
               log,
+              clientOpts,
             });
+            if (!grantRes || !grantRes.ok) {
+              return {
+                behavior: 'deny',
+                message: 'Could not issue daemon session grant for "' + target.app + '": ' +
+                  ((grantRes && (grantRes.message || grantRes.error)) || 'denied by daemon'),
+              };
+            }
           }
           return decision;
         }
       }
-      if (RELAY_PERMISSIONS) {
-        return await requestPermissionViaBridge(threadId, toolName, input, log);
+      if (relayPermissions) {
+        return await requestPerm(threadId, toolName, input, log);
       }
       log('info', 'tool denied by bridge policy', { threadId, toolName });
       return {
@@ -497,9 +650,9 @@ const buildPromptForSdk = async (payload, envelopeText, log) => {
   })();
 };
 
-const buildMcpServers = async (bridgeServer, log) => {
+const buildMcpServers = async (bridgeServer, log, threadId = '') => {
   const servers = { bridge: bridgeServer };
-  const cu = await buildComputerUseMcpServer({ log });
+  const cu = await buildComputerUseMcpServer({ threadId, log });
   if (cu) {
     servers.obto_computer_use = cu;
   }
@@ -614,7 +767,7 @@ const runQuery = async (sdk, prompt, options) => {
 const driveFirstTouch = async ({ threadId, projectDir, payload, log }) => {
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   const bridgeServer = await buildBridgeMcpServer({ log });
-  const mcpServers = await buildMcpServers(bridgeServer, log);
+  const mcpServers = await buildMcpServers(bridgeServer, log, threadId);
   // Phase 5a — prior thread history (empty string for brand-new threads).
   const historyBlock = await buildHistoryBlock({
     threadId,
@@ -721,7 +874,7 @@ const driveResume = async ({ threadId, sessionId, projectDir, jsonlPath, lastJso
 
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   const bridgeServer = await buildBridgeMcpServer({ log });
-  const mcpServers = await buildMcpServers(bridgeServer, log);
+  const mcpServers = await buildMcpServers(bridgeServer, log, threadId);
   const prompt = await buildPromptForSdk(payload, buildEnvelope(payload), log);
   const options = Object.assign(
     {
@@ -950,5 +1103,5 @@ module.exports = {
   buildEnvelope,
   buildBootstrapPrompt,
   tryResolvePermission,
-  _internal: { consumeQuery, relayTurn, explainSpawnError, claudeBin: CLAUDE_BIN, requestPermissionViaBridge, pendingPermissions, ALLOWED_TOOLS, buildMcpServers, DISALLOWED_USER_COMPUTER_USE_TOOLS, threadComputerUseGrants, hasActiveLocalGrant },
+  _internal: { consumeQuery, relayTurn, explainSpawnError, claudeBin: CLAUDE_BIN, requestPermissionViaBridge, pendingPermissions, ALLOWED_TOOLS, buildMcpServers, DISALLOWED_USER_COMPUTER_USE_TOOLS, buildPermissionOptions, resolveComputerUseTarget, hasActiveDaemonGrant, isProtectedComputerUsePath },
 };
